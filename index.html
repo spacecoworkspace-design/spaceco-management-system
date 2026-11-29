@@ -5658,9 +5658,8 @@ function renderExpenses(){
   }).sort(function(a,b){return b.date.localeCompare(a.date);});
   var invTotal=filtered.filter(function(e){return e.type==='investment';}).reduce(function(s,e){return s+(e.amount||0);},0);
   var total=filtered.filter(function(e){return e.type!=='investment';}).reduce(function(s,e){return s+(e.amount||0);},0);
-  var cash=filtered.filter(function(e){return (e.paidFrom||e.paid_from||e.payment)==='cash';}).reduce(function(s,e){return s+(e.amount||0);},0);
-  var ip=filtered.filter(function(e){return (e.paidFrom||e.paid_from||e.payment)==='instapay';}).reduce(function(s,e){return s+(e.amount||0);},0);
-  var visaPaid=filtered.filter(function(e){return (e.paidFrom||e.paid_from||e.payment)==='visa';}).reduce(function(s,e){return s+(e.amount||0);},0);
+  var _byM=function(m){return filtered.reduce(function(s,e){return s+exParts(e).filter(function(p){return p.paidFrom===m;}).reduce(function(a,p){return a+(+p.amount||0);},0);},0);};
+  var cash=_byM('cash'),ip=_byM('instapay'),visaPaid=_byM('visa');
   var ad=loadData('drinkOrders',[]),ac=loadData('clients',[]);
   var _spAll=loadData('shiftPayments',[]);
   var _acRev=_spAll.filter(function(s){return s.date&&s.date.startsWith(month)&&s.academyPayments>0;}).reduce(function(s,x){return s+(x.academyPayments||0);},0);
@@ -5685,7 +5684,7 @@ function renderExpenses(){
   var tbody=document.getElementById('exp-tbody');
   if(!filtered.length){tbody.innerHTML='<tr class="empty-row"><td colspan="8">No expenses this month</td></tr>';return;}
   tbody.innerHTML=filtered.map(function(e,i){
-    var eDesc=e.desc||e.description||'-';var ePaid=e.paidFrom||e.paid_from||e.payment||'-';var eNote=e.note||e.notes||'-';
+    var eDesc=e.desc||e.description||'-';var ePaid=exPaidLabel(e);var eNote=e.note||e.notes||'-';
     return '<tr><td>'+(i+1)+'</td><td>'+formatDate(e.date)+'</td><td><strong>'+eDesc+'</strong></td>'
       +'<td>'+(e.type==='investment'?'<span class="badge" style="background:rgba(139,92,246,.15);color:#8b5cf6;margin-right:4px;">Investment</span>':'')+'<span class="badge badge-amber">'+(e.category||'-')+'</span></td>'
       +'<td class="money" style="color:'+(e.type==='investment'?'#8b5cf6':'var(--red)')+';">'+e.amount+' LE</td>'
@@ -6150,7 +6149,7 @@ function printMonthlyReport(){
     }).join('')+'</tbody></table>'
     +(totalExp>0?'<hr class="print-divider"><div class="print-section-title">Expenses</div>'
       +'<table class="print-table"><thead><tr><th>Date</th><th>Description</th><th>Category</th><th>Amount</th><th>Paid From</th></tr></thead><tbody>'
-      +me.map(function(e){var d=e.desc||e.description||'-';var p=e.paidFrom||e.paid_from||e.payment||'-';return '<tr><td>'+formatDate(e.date)+'</td><td>'+d+'</td><td>'+(e.category||'-')+'</td><td>'+e.amount+' LE</td><td>'+p+'</td></tr>';}).join('')
+      +me.map(function(e){var d=e.desc||e.description||'-';var p=exPaidLabel(e);return '<tr><td>'+formatDate(e.date)+'</td><td>'+d+'</td><td>'+(e.category||'-')+'</td><td>'+e.amount+' LE</td><td>'+p+'</td></tr>';}).join('')
       +'</tbody></table>':'')
     +vaultReportInvTable(meInv)
     +'<div class="print-footer">Space-Co Management System — Monthly Report</div>';
@@ -15744,8 +15743,8 @@ function mbCompute(ym,upto){
   var ex={total:0,inv:0,byCat:{},byMethod:{cash:0,instapay:0,visa:0,other:0},list:exps};
   exps.forEach(function(e){
     var a=mbN(e.amount),inv=(typeof vaultIsInv==='function'?vaultIsInv(e):e.type==='investment');
-    var m=(e.method||e.paidFrom||'').toLowerCase();m=m==='cash'||m==='instapay'||m==='visa'?m:'other';
-    ex.byMethod[m]+=a;
+    if(Array.isArray(e.parts)&&e.parts.length){e.parts.forEach(function(p){var pm=String(p.paidFrom||'').toLowerCase();pm=pm==='cash'||pm==='instapay'||pm==='visa'?pm:'other';ex.byMethod[pm]+=mbN(p.amount);});}
+    else{var m=(e.method||e.paidFrom||'').toLowerCase();m=m==='cash'||m==='instapay'||m==='visa'?m:'other';ex.byMethod[m]+=a;}
     if(inv){ex.inv+=a;return;}
     ex.total+=a;var k=MB_EXP_GROUPS.some(function(g){return g[0]===e.category;})?e.category:'Other';ex.byCat[k]=(ex.byCat[k]||0)+a;
   });
@@ -16629,56 +16628,128 @@ showPage=function(id,btn){var r=_biPrevShowPage.apply(this,arguments);if(id==='b
 function seNum(id){var el=document.getElementById(id);return el?(parseFloat(String(el.textContent).replace(/[^\d.-]/g,''))||0):0;}
 function seCashierNames(){var n=[];(staff||[]).forEach(function(x){if(x&&x.name&&n.indexOf(x.name)===-1)n.push(x.name);});var sc=(document.getElementById('settle-cashier')||{}).value;if(sc&&sc!=='all'&&n.indexOf(sc)===-1)n.push(sc);if(currentStaffName&&n.indexOf(currentStaffName)===-1)n.push(currentStaffName);return n;}
 function seCats(){return (typeof VAULT_NORMAL_CATS!=='undefined'&&VAULT_NORMAL_CATS.length)?VAULT_NORMAL_CATS:['Supplies','Maintenance','Food & Drinks Stock','Other'];}
+// An expense can be paid in PARTS: each part = amount + method + whose drawer + which day's drawer.
+// e.parts is saved only when needed (several parts, or paid from another day's drawer);
+// otherwise the expense keeps the old single fields (amount, paidFrom, cashier, date).
+function exParts(e){
+  if(Array.isArray(e.parts)&&e.parts.length)return e.parts;
+  return [{amount:+e.amount||0,paidFrom:e.paidFrom||e.paid_from||e.payment||'',cashier:e.cashier||'',date:e.date}];
+}
+var EX_METHOD={cash:'Cash',instapay:'Instapay',visa:'Visa',bank:'Bank'};
+function exPaidLabel(e){
+  if(!(Array.isArray(e.parts)&&e.parts.length>1))return (Array.isArray(e.parts)&&e.parts[0]?e.parts[0].paidFrom:(e.paidFrom||e.paid_from||e.payment))||'-';
+  return e.parts.map(function(p){return (EX_METHOD[p.paidFrom]||p.paidFrom)+' '+p.amount;}).join(' + ');
+}
 function seRender(){
   var box=document.getElementById('settle-exp');if(!box)return;
   var d=(document.getElementById('settle-date')||{}).value||today();
   var who=(document.getElementById('settle-cashier')||{}).value||'all';
-  var list=loadData('expenses',[]).filter(function(e){return e.date===d&&e.type!=='investment'&&(who==='all'||e.cashier===who);})
-    .sort(function(a,b){return (a.id||0)-(b.id||0);});
+  var esc=_escH,rowsData=[];
+  loadData('expenses',[]).forEach(function(e){
+    if(e.type==='investment')return;
+    var parts=exParts(e),split=parts.length>1||(Array.isArray(e.parts)&&e.parts.length&&e.parts[0].date!==e.date);
+    parts.forEach(function(p){if(p.date===d&&(who==='all'||p.cashier===who))rowsData.push({e:e,p:p,split:split});});
+  });
+  rowsData.sort(function(a,b){return (a.e.id||0)-(b.e.id||0);});
   var total=0,cashExp=0;
-  list.forEach(function(e){total+=+e.amount||0;if((e.paidFrom||e.paid_from||e.payment)==='cash')cashExp+=+e.amount||0;});
+  rowsData.forEach(function(r){total+=+r.p.amount||0;if(r.p.paidFrom==='cash')cashExp+=+r.p.amount||0;});
   var cashIn=seNum('settle-cash'),drawer=cashIn-cashExp;
-  var esc=_escH;
-  var rows=list.length?list.map(function(e){
-    var pf=e.paidFrom||e.paid_from||e.payment||'-';
-    return '<tr><td><strong>'+esc(e.desc||e.description||'-')+'</strong>'+(e.note?'<div style="font-size:11px;color:var(--text3);">'+esc(e.note)+'</div>':'')+'</td>'
+  var rows=rowsData.length?rowsData.map(function(r){
+    var e=r.e,p=r.p,pf=p.paidFrom||'-';
+    return '<tr><td><strong>'+esc(e.desc||e.description||'-')+'</strong>'
+      +(r.split?'<div style="font-size:11px;color:var(--text3);">part of '+(+e.amount||0)+' LE · '+esc(exPaidLabel(e))+(e.date!==d?' · bought '+esc(formatDate(e.date)):'')+'</div>':'')
+      +(e.note?'<div style="font-size:11px;color:var(--text3);">'+esc(e.note)+'</div>':'')+'</td>'
       +'<td><span class="badge badge-amber">'+esc(e.category||'-')+'</span></td>'
       +'<td><span class="badge '+(pf==='cash'?'badge-green':'badge-blue')+'">'+esc(pf)+'</span></td>'
-      +'<td style="font-size:12px;color:var(--text3);">'+esc(e.cashier||'—')+'</td>'
-      +'<td class="money" style="color:var(--red);white-space:nowrap;">'+(+e.amount||0)+' LE</td>'
-      +'<td><button class="btn btn-danger btn-sm" onclick="deleteExpense('+e.id+')">Del</button></td></tr>';
+      +'<td style="font-size:12px;color:var(--text3);">'+esc(p.cashier||'—')+'</td>'
+      +'<td class="money" style="color:var(--red);white-space:nowrap;">'+(+p.amount||0)+' LE</td>'
+      +'<td><button class="btn btn-danger btn-sm" title="Deletes the whole expense'+(r.split?' (all its parts)':'')+'" onclick="deleteExpense('+e.id+')">Del</button></td></tr>';
   }).join(''):'<tr class="empty-row"><td colspan="6">No expenses for this '+(who==='all'?'day':'shift')+' yet</td></tr>';
   var cats=seCats().map(function(c){return '<option>'+esc(c)+'</option>';}).join('');
   box.innerHTML='<div style="border-top:1px solid var(--border);padding-top:14px;">'
     +'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">'
-    +'<div style="font-weight:700;">🧾 Daily expenses <span style="font-weight:400;font-size:12px;color:var(--text3);">— '+esc(formatDate(d))+(who==='all'?' · all cashiers':' · '+esc(who))+' · also on the Expenses page</span></div>'
+    +'<div style="font-weight:700;">🧾 Daily expenses <span style="font-weight:400;font-size:12px;color:var(--text3);">— paid from '+esc(formatDate(d))+'\u2019s drawer'+(who==='all'?' · all cashiers':' · '+esc(who))+' · also on the Expenses page</span></div>'
     +'<div style="display:flex;gap:10px;flex-wrap:wrap;">'
     +'<div style="background:var(--red-bg,rgba(224,85,85,.1));border-radius:var(--radius-sm);padding:8px 12px;text-align:center;"><div style="font-size:11px;color:var(--text3);">Expenses</div><div class="money" id="settle-exp-total" style="color:var(--red);font-size:16px;">'+total+' LE</div></div>'
-    +'<div style="background:rgba(46,201,126,0.12);border:1px solid rgba(46,201,126,0.3);border-radius:var(--radius-sm);padding:8px 12px;text-align:center;"><div style="font-size:11px;color:var(--text3);">💵 Cash in drawer <span title="Cash collected minus expenses paid in cash">ⓘ</span></div><div class="money" id="settle-drawer" style="color:'+(drawer<0?'var(--red)':'var(--green)')+';font-size:16px;">'+drawer+' LE</div></div>'
+    +'<div style="background:rgba(46,201,126,0.12);border:1px solid rgba(46,201,126,0.3);border-radius:var(--radius-sm);padding:8px 12px;text-align:center;"><div style="font-size:11px;color:var(--text3);">💵 Cash in drawer <span title="Cash collected minus expenses paid in cash from this drawer">ⓘ</span></div><div class="money" id="settle-drawer" style="color:'+(drawer<0?'var(--red)':'var(--green)')+';font-size:16px;">'+drawer+' LE</div></div>'
     +'</div></div>'
     +'<div class="table-wrap"><table><thead><tr><th>Description</th><th>Category</th><th>Paid from</th><th>Cashier</th><th>Amount</th><th></th></tr></thead><tbody id="settle-exp-tbody">'+rows+'</tbody></table></div>'
-    +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:end;margin-top:10px;">'
-    +'<div><label>Amount (LE)</label><input type="number" id="se-amount" min="0" step="1" placeholder="0"></div>'
+    +'<div style="margin-top:12px;background:var(--bg3);border-radius:var(--radius-sm);padding:12px;">'
+    +'<div style="font-weight:600;font-size:13px;margin-bottom:8px;">+ Add an expense</div>'
+    +'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;align-items:end;">'
     +'<div style="grid-column:span 2;"><label>Description</label><input type="text" id="se-desc" maxlength="120" placeholder="e.g. Water bottles, cleaning supplies"></div>'
     +'<div><label>Category</label><select id="se-cat">'+cats+'</select></div>'
-    +'<div><label>Paid from</label><select id="se-pay"><option value="cash">Cash</option><option value="instapay">Instapay</option><option value="visa">Visa</option></select></div>'
-    +'<div><label>Cashier</label><select id="se-cashier">'+seCashierNames().map(function(n){return '<option'+(n===(who!=='all'?who:currentStaffName)?' selected':'')+'>'+esc(n)+'</option>';}).join('')+'</select></div>'
-    +'<div><button class="btn btn-primary btn-full" onclick="seAdd()">+ Add expense</button></div>'
+    +'<div><label>Total amount (LE)</label><input type="number" id="se-amount" min="0" step="1" placeholder="0" oninput="seSyncSingle()"></div>'
+    +'</div>'
+    +'<div style="font-size:12px;color:var(--text3);margin:10px 0 4px;">Paid from — split it if it came from more than one drawer, day or payment method:</div>'
+    +'<div id="se-parts"></div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-top:8px;">'
+    +'<button class="btn btn-outline btn-sm" onclick="seAddPart()">+ Add another drawer / payment method</button>'
+    +'<span id="se-sum" style="font-size:12px;"></span>'
+    +'<button class="btn btn-primary" onclick="seAdd()">💾 Save expense</button></div>'
     +'</div></div>';
   var cs=document.getElementById('se-cat');if(cs&&seCats().indexOf('Supplies')!==-1)cs.value='Supplies';
+  seAddPart();
+}
+function sePartRow(){
+  var d=(document.getElementById('settle-date')||{}).value||today();
+  var who=(document.getElementById('settle-cashier')||{}).value||'all',def=who!=='all'?who:currentStaffName;
+  var names=seCashierNames().map(function(n){return '<option'+(n===def?' selected':'')+'>'+_escH(n)+'</option>';}).join('');
+  return '<div class="se-part" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr)) 36px;gap:8px;align-items:end;margin-bottom:6px;">'
+    +'<div><label>Amount</label><input type="number" class="se-p-amount" min="0" step="1" placeholder="0" oninput="seSum()"></div>'
+    +'<div><label>Paid from</label><select class="se-p-pay"><option value="cash">Cash</option><option value="instapay">Instapay</option><option value="visa">Visa</option></select></div>'
+    +'<div><label>Cashier (drawer)</label><select class="se-p-cashier">'+names+'</select></div>'
+    +'<div><label>Drawer of day</label><input type="date" class="se-p-date" value="'+d+'"></div>'
+    +'<button class="btn btn-outline btn-sm se-p-del" style="width:36px;justify-self:start;padding:6px 0;" title="Remove this part" onclick="this.closest(\'.se-part\').remove();seSyncSingle();">✕</button></div>';
+}
+function seAddPart(){
+  var w=document.getElementById('se-parts');if(!w)return;
+  w.insertAdjacentHTML('beforeend',sePartRow());
+  var rows=w.querySelectorAll('.se-part');
+  // the first row's cashier mirrors the old single "Cashier" choice (id kept for older code)
+  if(rows.length===1){var c=rows[0].querySelector('.se-p-cashier');c.id='se-cashier';var pp=rows[0].querySelector('.se-p-pay');pp.id='se-pay';}
+  seSyncSingle();
+}
+function seSyncSingle(){
+  var rows=document.querySelectorAll('#se-parts .se-part');
+  rows.forEach(function(r){r.querySelector('.se-p-del').style.visibility=rows.length>1?'visible':'hidden';});
+  if(rows.length===1){var a=rows[0].querySelector('.se-p-amount');a.value=(document.getElementById('se-amount')||{}).value||'';a.readOnly=true;}
+  else rows.forEach(function(r){r.querySelector('.se-p-amount').readOnly=false;});
+  seSum();
+}
+function seSum(){
+  var el=document.getElementById('se-sum');if(!el)return;
+  var rows=document.querySelectorAll('#se-parts .se-part');if(rows.length<2){el.textContent='';return;}
+  var tot=parseFloat((document.getElementById('se-amount')||{}).value)||0,sum=0;
+  rows.forEach(function(r){sum+=parseFloat(r.querySelector('.se-p-amount').value)||0;});
+  var left=Math.round((tot-sum)*100)/100;
+  el.innerHTML=left===0?'<span style="color:var(--green);">✓ Parts add up to '+tot+' LE</span>':'<span style="color:var(--amber);">Parts: '+sum+' of '+tot+' LE ('+(left>0?left+' left':(-left)+' too much')+')</span>';
 }
 function seAdd(){
   var d=(document.getElementById('settle-date')||{}).value||today();
-  var who=(document.getElementById('settle-cashier')||{}).value||'all';
   var amount=parseFloat(document.getElementById('se-amount').value);
   var desc=document.getElementById('se-desc').value.trim();
   if(!desc){showToast('Enter a description',true);return;}
-  if(!(amount>0)){showToast('Enter an amount',true);return;}
+  if(!(amount>0)){showToast('Enter the total amount',true);return;}
+  var parts=[];var bad=false;
+  var prow=document.querySelectorAll('#se-parts .se-part');
+  prow.forEach(function(r){
+    var a=prow.length===1?amount:parseFloat(r.querySelector('.se-p-amount').value),pd=r.querySelector('.se-p-date').value;
+    if(!(a>0)||!/^\d{4}-\d{2}-\d{2}$/.test(pd))bad=true;
+    parts.push({amount:Math.round((a||0)*100)/100,paidFrom:r.querySelector('.se-p-pay').value,cashier:r.querySelector('.se-p-cashier').value,date:pd});
+  });
+  if(!parts.length){showToast('Add how it was paid',true);return;}
+  if(bad){showToast('Each part needs an amount and a day',true);return;}
+  var sum=parts.reduce(function(s,p){return s+p.amount;},0);
+  if(Math.abs(sum-amount)>0.009){showToast('The parts ('+sum+' LE) must add up to the total ('+amount+' LE)',true);return;}
+  var same=function(k){return parts.every(function(p){return p[k]===parts[0][k];});};
   var e={id:Date.now(),date:d,amount:Math.round(amount*100)/100,desc:desc,category:document.getElementById('se-cat').value,
-    paidFrom:document.getElementById('se-pay').value,note:'',type:'normal',cashier:(document.getElementById('se-cashier')||{}).value||(who!=='all'?who:currentStaffName),
+    paidFrom:same('paidFrom')?parts[0].paidFrom:'mixed',note:'',type:'normal',cashier:same('cashier')?parts[0].cashier:'several',
     createdBy:currentStaffName,createdAt:new Date().toISOString(),source:'settlement'};
+  if(parts.length>1||parts[0].date!==d)e.parts=parts;
   var list=loadData('expenses',[]);list.push(e);expenses=list;saveData('expenses',list);
-  try{auditLog('expense_added','Added the expense "'+desc+'" ('+e.amount+' LE, '+e.paidFrom+') on '+d+' from the Shift Settlement');}catch(x){}
+  var how=parts.map(function(p){return p.amount+' LE '+p.paidFrom+' from '+p.cashier+'\u2019s drawer ('+p.date+')';}).join(' + ');
+  try{auditLog('expense_added','Added the expense "'+desc+'" ('+e.amount+' LE: '+how+') from the Shift Settlement');}catch(x){}
   seRender();try{if(document.getElementById('page-expenses').classList.contains('active'))renderExpenses();}catch(x){}
   showToast('Expense saved — '+e.amount+' LE');
 }
@@ -16706,7 +16777,8 @@ renderExpenses=function(){
     document.querySelectorAll('#exp-tbody tr').forEach(function(tr){
       var b=tr.querySelector('button[onclick^="deleteExpense("]');if(!b)return;
       var id=+String(b.getAttribute('onclick')).replace(/\D+/g,'');var e=map[id];if(!e)return;
-      var td=tr.children[2];if(td&&!td.querySelector('.se-by'))td.insertAdjacentHTML('beforeend','<div class="se-by" style="font-size:11px;color:var(--text3);font-weight:400;">by '+_escH(e.cashier)+(e.source==='settlement'?' · from Shift Settlement':'')+'</div>');
+      var by=(Array.isArray(e.parts)&&e.parts.length)?e.parts.map(function(p){return _escH(p.cashier)+' '+p.amount+' '+_escH(p.paidFrom)+' ('+_escH(formatDate(p.date))+' drawer)';}).join(' · '):'by '+_escH(e.cashier);
+      var td=tr.children[2];if(td&&!td.querySelector('.se-by'))td.insertAdjacentHTML('beforeend','<div class="se-by" style="font-size:11px;color:var(--text3);font-weight:400;">'+by+(e.source==='settlement'?' · from Shift Settlement':'')+'</div>');
     });
   }catch(x){}
   try{seRender();}catch(x){}
