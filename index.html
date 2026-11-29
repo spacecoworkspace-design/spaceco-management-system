@@ -16799,7 +16799,7 @@ renderExpenses=function(){
 PAGE_TO_CATEGORY.onlinestats='finance';
 MG_LISTS.push('onlineBookingLog','onlineStatsHidden');
 var OB_STATUS={waiting:['Waiting','badge-amber'],confirmed:['Confirmed','badge-blue'],came:['Came','badge-green'],noshow:['No-show','badge-red'],notmarked:['Not marked','badge-amber'],rejected:['Rejected','badge-red'],cancelled:['Cancelled','badge-red']};
-var _obRange='month',_obFrom='',_obTo='',_obShowHidden=false;
+var _obRange='month',_obFrom='',_obTo='';
 function obDigits(p){return String(p||'').replace(/\D/g,'').slice(-10);}
 function obIdTime(id){var m=/_(\d{12,14})/.exec(String(id||''));return m?new Date(+m[1]).toISOString():'';}
 function obDay(iso){if(!iso)return '';var d=new Date(iso);if(isNaN(d))return '';return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
@@ -16829,9 +16829,11 @@ function obSync(){
   (loadData('reservations',[])||[]).forEach(function(r){if(r&&r.source==='online')now[r.id]=obFromRes(r,null);});
   (loadData('recycleBin',[])||[]).forEach(function(b){var r=b&&b.data;if(b&&b.type==='reservation'&&r&&r.source==='online'&&!now[r.id])now[r.id]=obFromRes(r,b);});
   (loadData('packageRequests',[])||[]).forEach(function(p){if(p&&p.id)now[p.id]=obFromPkg(p);});
-  var log=(loadData('onlineBookingLog',[])||[]).slice(),idx={},changed=false;
+  var log=(loadData('onlineBookingLog',[])||[]).slice(),idx={},changed=false,gone=obHiddenIds();
+  log=log.filter(function(x){if(gone[x.id]){changed=true;return false;}return true;});
   log.forEach(function(x,i){idx[x.id]=i;});
   Object.keys(now).forEach(function(id){
+    if(gone[id])return;
     var n=now[id];
     if(idx[id]===undefined){n.firstSeen=new Date().toISOString();log.push(n);changed=true;}
     else{var o=log[idx[id]];n.firstSeen=o.firstSeen;if(JSON.stringify(o)!==JSON.stringify(n)){log[idx[id]]=n;changed=true;}}
@@ -16847,13 +16849,21 @@ saveData=function(key,val){var r=_obPrevSave.apply(this,arguments);
 setTimeout(function(){try{if((loadData('reservations',[])||[]).length)obSync();}catch(e){}},15000);
 
 function obHiddenIds(){var m={};(loadData('onlineStatsHidden',[])||[]).forEach(function(x){if(x&&x.id)m[x.id]=1;});return m;}
-function obToggleHidden(id){
-  var l=(loadData('onlineStatsHidden',[])||[]).slice(),i=-1;
-  l.forEach(function(x,j){if(x.id===id)i=j;});
-  if(i>=0)l.splice(i,1);else l.push({id:id,at:new Date().toISOString(),by:currentStaffName});
-  saveData('onlineStatsHidden',l);
-  try{auditLog('online_stats_hidden',(i>=0?'Counted again':'Left out as a test')+' the online booking '+id+' in the Online Bookings report');}catch(e){}
-  obRender();
+function obDelete(id){
+  if(!isAdmin)return;
+  var e=(loadData('onlineBookingLog',[])||[]).find(function(x){return x.id===id;})||{id:id};
+  var what=(e.client||'this booking')+(e.kind==='package'?' (package '+(e.month||'')+')':(e.date?' ('+formatDate(e.date)+')':''));
+  document.getElementById('confirm-modal-msg').textContent='Delete '+what+' from the Online Bookings report? Use this for tests and mistakes. It is removed from all the numbers. (Reservations and the Recycle Bin are not touched.)';
+  document.getElementById('confirm-delete-btn').onclick=function(){
+    var l=(loadData('onlineStatsHidden',[])||[]).slice();
+    if(!l.some(function(x){return x.id===id;}))l.push({id:id,at:new Date().toISOString(),by:currentStaffName});
+    saveData('onlineStatsHidden',l);
+    var log=(loadData('onlineBookingLog',[])||[]).filter(function(x){return x.id!==id;});
+    saveData('onlineBookingLog',log);
+    try{auditLog('online_booking_deleted','Deleted '+what+' ['+id+'] from the Online Bookings report');}catch(x){}
+    closeModal('confirm-modal');obRender();showToast('Deleted from the Online Bookings report');
+  };
+  openModal('confirm-modal');
 }
 function obRangeDates(){
   var t=today(),d=new Date(t+'T00:00:00'),f='';
@@ -16901,7 +16911,8 @@ function obCompute(){
   });
   var list=all.filter(function(e){return e.received>=rg[0]&&e.received<=rg[1];})
     .sort(function(a,b){return a.createdAt<b.createdAt?1:-1;});
-  return {list:list,counted:list.filter(function(e){return !e.hidden;}),rg:rg,hiddenCount:list.filter(function(e){return e.hidden;}).length};
+  list=list.filter(function(e){return !e.hidden;});
+  return {list:list,counted:list,rg:rg};
 }
 function obRender(){
   var root=document.getElementById('ob-root');if(!root)return;
@@ -16945,15 +16956,15 @@ function obRender(){
   var trRows=order.map(function(k){return [monthly?MN[+k.slice(5,7)-1]+' '+k.slice(0,4):'Week of '+formatDate(k),tr[k]];});
   // list
   var rows=C.list.map(function(e){var s=OB_STATUS[e.status]||[e.status,''];
-    return '<tr'+(e.hidden?' style="opacity:.45;"':'')+'><td style="white-space:nowrap;font-size:12px;">'+(e.received?formatDate(e.received):'—')+'</td>'
+    return '<tr><td style="white-space:nowrap;font-size:12px;">'+(e.received?formatDate(e.received):'—')+'</td>'
       +'<td style="white-space:nowrap;">'+(e.kind==='package'?'📦 '+esc(e.month)+' · '+(e.sessions||0)+' sessions':(e.date?formatDate(e.date):'—')+' · '+fmt12(e.from)+'–'+fmt12(e.to))+'</td>'
       +'<td><span class="badge badge-purple">'+esc(e.room||'—')+'</span></td>'
       +'<td><strong>'+esc(e.client)+'</strong><div style="font-size:11px;color:var(--text3);">'+esc(e.phone||'')+(e.before?' · been before':' · first time')+'</div></td>'
       +'<td style="font-size:12px;">'+esc(e.heardFrom?heardLabel(e.heardFrom):'—')+'</td>'
       +'<td><span class="badge '+s[1]+'">'+s[0]+'</span></td>'
       +'<td class="money" style="white-space:nowrap;">'+(e.paid?e.paid+' LE':'—')+'</td>'
-      +'<td><button class="btn btn-outline btn-sm" onclick="obToggleHidden(\''+esc(e.id)+'\')" title="'+(e.hidden?'Count this booking again':'Leave this booking out of the numbers (a test, a mistake)')+'">'+(e.hidden?'↩ Count it':'🚫 Test')+'</button></td></tr>';
-  }).filter(function(x,i){return _obShowHidden||!C.list[i].hidden;}).join('');
+      +'<td><button class="btn btn-danger btn-sm" onclick="obDelete(\''+esc(e.id)+'\')" title="Delete from this report (a test or a mistake)">🗑 Delete</button></td></tr>';
+  }).join('');
   var opt=function(v,t){return '<option value="'+v+'"'+(_obRange===v?' selected':'')+'>'+t+'</option>';};
   var card=function(title,body,sub){return '<div class="card" style="margin-bottom:16px;"><div class="card-title">'+title+'</div>'+(sub?'<div style="font-size:12px;color:var(--text3);margin:-4px 0 10px;">'+sub+'</div>':'')+body+'</div>';};
   root.innerHTML='<div class="page-header flex-between" style="flex-wrap:wrap;gap:10px;"><div><div class="page-title">🌐 Online Bookings</div>'
@@ -16987,11 +16998,10 @@ function obRender(){
       +card('⏱ How far ahead they book',obBars(toRows(lead,['Same day','1 day before','2–6 days before','1–4 weeks before','A month or more'])))
     +'</div>'
     +card('📈 Trend — online bookings per '+(monthly?'month':'week'),obBars(trRows))
-    +card('📋 All online bookings in this period'
-        +(C.hiddenCount?' <label style="font-weight:400;font-size:12px;margin-left:10px;"><input type="checkbox" style="appearance:auto;width:auto;" '+(_obShowHidden?'checked':'')+' onchange="_obShowHidden=this.checked;obRender();"> show '+C.hiddenCount+' left out as tests</label>':''),
+    +card('📋 All online bookings in this period',
       rows?'<div class="table-wrap"><table><thead><tr><th>Received</th><th>For</th><th>Room</th><th>Client</th><th>Heard from</th><th>Status</th><th>Paid</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'
           :'<div style="color:var(--text3);font-size:13px;">No online bookings in this period</div>',
-      'Press 🚫 Test on any booking that was a test or a mistake — it stays in this list (faded) but is left out of all the numbers above.');
+      'Press 🗑 Delete on any booking that was a test or a mistake — it is removed from this report and all its numbers.');
 }
 var _obPrevShowPage=showPage;
 showPage=function(id,btn){var r=_obPrevShowPage.apply(this,arguments);if(id==='onlinestats'){try{obRender();}catch(e){console.warn(e);document.getElementById('ob-root').innerHTML='<div class="alert alert-danger">This page could not be built: '+_escH(e.message)+'</div>';}}return r;};
