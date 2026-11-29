@@ -647,6 +647,7 @@
       <button class="nav-item active" data-page="shifts" onclick="showPage(&#39;shifts&#39;,this)"><span class="nav-icon">⊕</span> Shift Payments</button>
       <button class="nav-item admin-only" data-page="reports" onclick="showPage(&#39;reports&#39;,this)"><span class="nav-icon">📊</span> Reports</button>
       <button class="nav-item admin-only" data-page="monthlyreport" onclick="showPage(&#39;monthlyreport&#39;,this)"><span class="nav-icon">📑</span> Monthly Report</button>
+      <button class="nav-item admin-only" data-page="onlinestats" id="nav-onlinestats" onclick="showPage('onlinestats',this)"><span class="nav-icon">🌐</span> Online Bookings</button>
       <button class="nav-item admin-only" data-page="vault" onclick="showPage(&#39;vault&#39;,this)"><span class="nav-icon">🏦</span> SPACECO VAULT</button>
       <button class="nav-item" data-page="staffdebts" id="nav-staffdebts" onclick="showPage('staffdebts',this);renderStaffDebts();"><span class="nav-icon">🤝</span> Staff Debts <span id="staffdebts-badge" style="display:none;background:var(--amber);color:#1a1305;border-radius:10px;font-size:10px;padding:1px 6px;margin-left:4px;">0</span></button>
       <button class="nav-item" data-page="expenses" onclick="showPage(&#39;expenses&#39;,this);renderExpenses();"><span class="nav-icon">💸</span> Expenses</button>
@@ -1538,6 +1539,7 @@
 
 <!-- ACTIVITY LOG PAGE -->
 <div id="page-bizinfo" class="page"><div id="bi-root"></div></div>
+<div id="page-onlinestats" class="page"><div id="ob-root"></div></div>
 <div id="page-auditlog" class="page">
   <div class="page-header flex-between">
     <div><div class="page-title">🧾 Activity Log</div><div class="page-sub">Who did what, and when — payments, deletions, price changes, voided check-ins, sign-ins</div></div>
@@ -16784,6 +16786,215 @@ renderExpenses=function(){
   try{seRender();}catch(x){}
   return r;
 };
+
+
+// ============================================================
+// ONLINE BOOKINGS REPORT (owner + admin only) — everything clients booked from the
+// online booking page: how many, what happened to them, how they heard about us,
+// new or returning, what and when they book, and the trend.
+// kv 'onlineBookingLog' keeps a permanent copy of every online request (rejected ones
+// otherwise live only in the Recycle Bin, which can be emptied). Additive only.
+// kv 'onlineStatsHidden' = [{id}] test bookings left out of the numbers.
+// ============================================================
+PAGE_TO_CATEGORY.onlinestats='finance';
+MG_LISTS.push('onlineBookingLog','onlineStatsHidden');
+var OB_STATUS={waiting:['Waiting','badge-amber'],confirmed:['Confirmed','badge-blue'],came:['Came','badge-green'],noshow:['No-show','badge-red'],notmarked:['Not marked','badge-amber'],rejected:['Rejected','badge-red'],cancelled:['Cancelled','badge-red']};
+var _obRange='month',_obFrom='',_obTo='',_obShowHidden=false;
+function obDigits(p){return String(p||'').replace(/\D/g,'').slice(-10);}
+function obIdTime(id){var m=/_(\d{12,14})/.exec(String(id||''));return m?new Date(+m[1]).toISOString():'';}
+function obDay(iso){if(!iso)return '';var d=new Date(iso);if(isNaN(d))return '';return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function obFromRes(r,bin){
+  var st=r.status;
+  if(bin)st=bin.rejected?'rejected':'cancelled';
+  else if(st==='pending')st='waiting';
+  else if(st==='checked_in'||st==='arrived')st='came';
+  else if(st==='no-show'||st==='no_show')st='noshow';
+  else if(st!=='rejected'&&st!=='cancelled')st='confirmed';
+  return {id:r.id,kind:'room',createdAt:r.createdAt||obIdTime(r.id),date:r.date,room:r.room,from:r.from,to:r.to,
+    client:r.client||'',phone:r.phone||'',heardFrom:r.heardFrom||'',status:st,estimate:+r.estimated_cost||0,
+    decidedAt:bin?bin.deletedAt:''};
+}
+function obFromPkg(p){
+  var st=p.status==='accepted'?'confirmed':(p.status==='declined'?'rejected':(p.status==='cancelled'?'cancelled':'waiting'));
+  var dates=[],rooms=[];(p.lines||[]).forEach(function(l){(l.dates||[]).forEach(function(d){dates.push(d);});if(l.room&&rooms.indexOf(l.room)===-1)rooms.push(l.room);});
+  dates.sort();
+  return {id:p.id,kind:'package',createdAt:p.createdAt||obIdTime(p.id),date:dates[0]||'',lastDate:dates[dates.length-1]||'',
+    sessions:dates.length,room:rooms.join(', '),from:((p.lines||[])[0]||{}).from||'',to:((p.lines||[])[0]||{}).to||'',
+    month:p.monthLabel||p.month||'',client:p.client||'',phone:p.phone||'',heardFrom:p.heardFrom||'',status:st,
+    fee:p.status==='accepted'?(+p.fee||0):0,decidedAt:p.decidedAt||''};
+}
+// Every online request we can see right now, merged into the permanent log.
+function obSync(){
+  var now={};
+  (loadData('reservations',[])||[]).forEach(function(r){if(r&&r.source==='online')now[r.id]=obFromRes(r,null);});
+  (loadData('recycleBin',[])||[]).forEach(function(b){var r=b&&b.data;if(b&&b.type==='reservation'&&r&&r.source==='online'&&!now[r.id])now[r.id]=obFromRes(r,b);});
+  (loadData('packageRequests',[])||[]).forEach(function(p){if(p&&p.id)now[p.id]=obFromPkg(p);});
+  var log=(loadData('onlineBookingLog',[])||[]).slice(),idx={},changed=false;
+  log.forEach(function(x,i){idx[x.id]=i;});
+  Object.keys(now).forEach(function(id){
+    var n=now[id];
+    if(idx[id]===undefined){n.firstSeen=new Date().toISOString();log.push(n);changed=true;}
+    else{var o=log[idx[id]];n.firstSeen=o.firstSeen;if(JSON.stringify(o)!==JSON.stringify(n)){log[idx[id]]=n;changed=true;}}
+  });
+  if(changed){try{saveData('onlineBookingLog',log);}catch(e){console.warn(e);}}
+  return log;
+}
+var _obSyncT=null;
+var _obPrevSave=saveData;
+saveData=function(key,val){var r=_obPrevSave.apply(this,arguments);
+  if(key==='reservations'||key==='packageRequests'||key==='recycleBin'){clearTimeout(_obSyncT);_obSyncT=setTimeout(function(){try{obSync();}catch(e){}},800);}
+  return r;};
+setTimeout(function(){try{if((loadData('reservations',[])||[]).length)obSync();}catch(e){}},15000);
+
+function obHiddenIds(){var m={};(loadData('onlineStatsHidden',[])||[]).forEach(function(x){if(x&&x.id)m[x.id]=1;});return m;}
+function obToggleHidden(id){
+  var l=(loadData('onlineStatsHidden',[])||[]).slice(),i=-1;
+  l.forEach(function(x,j){if(x.id===id)i=j;});
+  if(i>=0)l.splice(i,1);else l.push({id:id,at:new Date().toISOString(),by:currentStaffName});
+  saveData('onlineStatsHidden',l);
+  try{auditLog('online_stats_hidden',(i>=0?'Counted again':'Left out as a test')+' the online booking '+id+' in the Online Bookings report');}catch(e){}
+  obRender();
+}
+function obRangeDates(){
+  var t=today(),d=new Date(t+'T00:00:00'),f='';
+  if(_obRange==='month')f=t.slice(0,8)+'01';
+  else if(_obRange==='30'){d.setDate(d.getDate()-29);f=obDay(d.toISOString());}
+  else if(_obRange==='90'){d.setDate(d.getDate()-89);f=obDay(d.toISOString());}
+  else if(_obRange==='year')f=t.slice(0,4)+'-01-01';
+  else if(_obRange==='custom')return [_obFrom||'2000-01-01',_obTo||t];
+  else f='2000-01-01';
+  return [f,t];
+}
+function obSetRange(v){_obRange=v;obRender();}
+function obSetCustom(){_obFrom=document.getElementById('ob-from').value;_obTo=document.getElementById('ob-to').value;_obRange='custom';obRender();}
+function obBars(rows,fmt){
+  var max=0;rows.forEach(function(r){if(r[1]>max)max=r[1];});
+  if(!rows.length)return '<div style="color:var(--text3);font-size:13px;">Nothing yet</div>';
+  return rows.map(function(r){var w=max?Math.round(r[1]/max*100):0;
+    return '<div style="display:grid;grid-template-columns:minmax(90px,150px) 1fr auto;gap:8px;align-items:center;margin:5px 0;font-size:13px;">'
+      +'<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="'+_escH(r[0])+'">'+_escH(r[0])+'</div>'
+      +'<div style="background:var(--bg3,rgba(127,127,127,.12));border-radius:4px;height:14px;"><div style="width:'+w+'%;min-width:'+(r[1]?'3px':'0')+';height:14px;border-radius:4px;background:var(--accent);"></div></div>'
+      +'<div style="min-width:28px;text-align:right;font-weight:600;">'+(fmt?fmt(r):r[1])+'</div></div>';}).join('');
+}
+function obTile(label,val,sub,color){
+  return '<div class="stat"><div class="stat-label">'+label+'</div><div class="stat-value"'+(color?' style="color:'+color+';"':'')+'>'+val+'</div>'+(sub?'<div class="stat-sub">'+sub+'</div>':'')+'</div>';
+}
+function obCompute(){
+  var log=obSync(),hid=obHiddenIds(),rg=obRangeDates(),td=today();
+  // visits by phone
+  var visits={};
+  (loadData('clients',[])||[]).forEach(function(c){var k=obDigits(c.phone);if(k.length<8)return;
+    var paid=(+c.cash||0)+(+c.instapay||0)+(+c.visa||0);if(!paid)paid=+c._grandTotal||0;
+    (visits[k]=visits[k]||[]).push({date:c.date,paid:paid});});
+  var all=log.map(function(x){
+    var e=JSON.parse(JSON.stringify(x));e.received=obDay(e.createdAt)||e.date||'';e.hidden=!!hid[e.id];
+    var v=visits[obDigits(e.phone)]||[];e.paid=0;
+    if(e.kind==='room'){
+      var same=v.filter(function(z){return z.date===e.date;});
+      if(same.length&&e.status!=='rejected'&&e.status!=='cancelled'&&e.status!=='waiting'){e.status='came';same.forEach(function(z){e.paid+=z.paid;});}
+      if(e.status==='confirmed'&&e.date<td)e.status='notmarked';
+    }else if(e.status==='confirmed'){e.paid=e.fee||0;}
+    var ref=e.received||e.date;
+    e.before=v.some(function(z){return z.date<ref;})||e.heardFrom==='returning';
+    e.cameBack=v.some(function(z){return z.date>(e.lastDate||e.date);});
+    return e;
+  });
+  var list=all.filter(function(e){return e.received>=rg[0]&&e.received<=rg[1];})
+    .sort(function(a,b){return a.createdAt<b.createdAt?1:-1;});
+  return {list:list,counted:list.filter(function(e){return !e.hidden;}),rg:rg,hiddenCount:list.filter(function(e){return e.hidden;}).length};
+}
+function obRender(){
+  var root=document.getElementById('ob-root');if(!root)return;
+  if(!isAdmin){root.innerHTML='<div class="alert alert-danger">This page is for the owner and the admin only.</div>';return;}
+  var C=obCompute(),L=C.counted,esc=_escH;
+  var cnt=function(f){return L.filter(f).length;};
+  var n=L.length,came=cnt(function(e){return e.status==='came';}),conf=cnt(function(e){return e.status==='confirmed';}),
+      wait=cnt(function(e){return e.status==='waiting';}),rej=cnt(function(e){return e.status==='rejected';}),
+      canc=cnt(function(e){return e.status==='cancelled';}),ns=cnt(function(e){return e.status==='noshow';}),
+      nm=cnt(function(e){return e.status==='notmarked';}),pk=cnt(function(e){return e.kind==='package';});
+  var money=L.reduce(function(s,e){return s+(e.paid||0);},0);
+  var accepted=n-wait-rej;
+  var pct=function(a,b){return b?Math.round(a/b*100)+'%':'—';};
+  // sources
+  var src={};L.forEach(function(e){var k=e.heardFrom?heardLabel(e.heardFrom)||e.heardFrom:'Not asked (before 25 Nov)';var o=src[k]=src[k]||{n:0,came:0,money:0};o.n++;if(e.status==='came'||(e.kind==='package'&&e.status==='confirmed'))o.came++;o.money+=e.paid||0;});
+  var srcRows=Object.keys(src).sort(function(a,b){return src[b].n-src[a].n;});
+  var srcMax=0;srcRows.forEach(function(k){if(src[k].n>srcMax)srcMax=src[k].n;});
+  var srcHtml=srcRows.length?'<div class="table-wrap"><table><thead><tr><th>Heard about us from</th><th style="width:35%;"></th><th>Bookings</th><th>Came / accepted</th><th>Money</th></tr></thead><tbody>'
+    +srcRows.map(function(k){var o=src[k];return '<tr><td><strong>'+esc(k)+'</strong></td><td><div style="background:var(--bg3,rgba(127,127,127,.12));border-radius:4px;height:12px;"><div style="width:'+Math.round(o.n/srcMax*100)+'%;height:12px;border-radius:4px;background:var(--accent);"></div></div></td><td>'+o.n+'</td><td>'+o.came+'</td><td class="money">'+o.money+' LE</td></tr>';}).join('')
+    +'</tbody></table></div>':'<div style="color:var(--text3);font-size:13px;">No online bookings in this period</div>';
+  // new vs returning
+  var first=L.filter(function(e){return !e.before;}),ret=n-first.length;
+  var firstCame=first.filter(function(e){return e.status==='came'||(e.kind==='package'&&e.status==='confirmed');});
+  var firstBack=firstCame.filter(function(e){return e.cameBack;}).length;
+  // what and when
+  var tally=function(fn){var m={};L.forEach(function(e){fn(e).forEach(function(k){if(k)m[k]=(m[k]||0)+1;});});return m;};
+  var toRows=function(m,order){var ks=order?order.filter(function(k){return m[k];}):Object.keys(m).sort(function(a,b){return m[b]-m[a];});return ks.map(function(k){return [k,m[k]];});};
+  var rooms=tally(function(e){return e.kind==='package'?['📦 Package: '+(e.room||'—')]:[e.room];});
+  var WD=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  var days=tally(function(e){return e.date?[WD[new Date(e.date+'T00:00:00').getDay()]]:[];});
+  var tod=tally(function(e){if(!e.from)return [];var h=+e.from.split(':')[0];return [h<12?'Morning (before 12)':(h<17?'Afternoon (12–5 PM)':'Evening (after 5 PM)')];});
+  var lead=tally(function(e){if(!e.date||!e.received)return [];var d=Math.round((new Date(e.date+'T00:00:00')-new Date(e.received+'T00:00:00'))/864e5);
+    return [d<=0?'Same day':(d===1?'1 day before':(d<7?'2–6 days before':(d<30?'1–4 weeks before':'A month or more')))];});
+  // trend
+  var span=(new Date(C.rg[1])-new Date(C.rg[0]))/864e5,monthly=span>100||_obRange==='all';
+  var tr={},order=[];
+  L.slice().sort(function(a,b){return a.received<b.received?-1:1;}).forEach(function(e){var k;
+    if(monthly)k=e.received.slice(0,7);else{var d=new Date(e.received+'T00:00:00');d.setDate(d.getDate()-((d.getDay()+6)%7));k=obDay(d.toISOString());}
+    if(!tr[k]){tr[k]=0;order.push(k);}tr[k]++;});
+  var MN=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var trRows=order.map(function(k){return [monthly?MN[+k.slice(5,7)-1]+' '+k.slice(0,4):'Week of '+formatDate(k),tr[k]];});
+  // list
+  var rows=C.list.map(function(e){var s=OB_STATUS[e.status]||[e.status,''];
+    return '<tr'+(e.hidden?' style="opacity:.45;"':'')+'><td style="white-space:nowrap;font-size:12px;">'+(e.received?formatDate(e.received):'—')+'</td>'
+      +'<td style="white-space:nowrap;">'+(e.kind==='package'?'📦 '+esc(e.month)+' · '+(e.sessions||0)+' sessions':(e.date?formatDate(e.date):'—')+' · '+fmt12(e.from)+'–'+fmt12(e.to))+'</td>'
+      +'<td><span class="badge badge-purple">'+esc(e.room||'—')+'</span></td>'
+      +'<td><strong>'+esc(e.client)+'</strong><div style="font-size:11px;color:var(--text3);">'+esc(e.phone||'')+(e.before?' · been before':' · first time')+'</div></td>'
+      +'<td style="font-size:12px;">'+esc(e.heardFrom?heardLabel(e.heardFrom):'—')+'</td>'
+      +'<td><span class="badge '+s[1]+'">'+s[0]+'</span></td>'
+      +'<td class="money" style="white-space:nowrap;">'+(e.paid?e.paid+' LE':'—')+'</td>'
+      +'<td><button class="btn btn-outline btn-sm" onclick="obToggleHidden(\''+esc(e.id)+'\')" title="'+(e.hidden?'Count this booking again':'Leave this booking out of the numbers (a test, a mistake)')+'">'+(e.hidden?'↩ Count it':'🚫 Test')+'</button></td></tr>';
+  }).filter(function(x,i){return _obShowHidden||!C.list[i].hidden;}).join('');
+  var opt=function(v,t){return '<option value="'+v+'"'+(_obRange===v?' selected':'')+'>'+t+'</option>';};
+  var card=function(title,body,sub){return '<div class="card" style="margin-bottom:16px;"><div class="card-title">'+title+'</div>'+(sub?'<div style="font-size:12px;color:var(--text3);margin:-4px 0 10px;">'+sub+'</div>':'')+body+'</div>';};
+  root.innerHTML='<div class="page-header flex-between" style="flex-wrap:wrap;gap:10px;"><div><div class="page-title">🌐 Online Bookings</div>'
+    +'<div class="page-sub">Everything clients booked from the online booking page · '+formatDate(C.rg[0]==='2000-01-01'?(L.length?L[L.length-1].received:today()):C.rg[0])+' – '+formatDate(C.rg[1])+'</div></div>'
+    +'<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><select onchange="obSetRange(this.value)" style="width:auto;">'+opt('month','This month')+opt('30','Last 30 days')+opt('90','Last 3 months')+opt('year','This year')+opt('all','All time')+opt('custom','Choose dates')+'</select>'
+    +(_obRange==='custom'?'<input type="date" id="ob-from" value="'+esc(_obFrom)+'" onchange="obSetCustom()" style="width:auto;"><input type="date" id="ob-to" value="'+esc(_obTo||today())+'" onchange="obSetCustom()" style="width:auto;">':'')
+    +'</div></div>'
+    +'<div class="grid-4 mb-16">'
+      +obTile('📥 Booking requests',n,(n-pk)+' room bookings · '+pk+' package'+(pk===1?'':'s'))
+      +obTile('✅ Came',came,pct(came,accepted)+' of the accepted ones · '+conf+' confirmed, coming soon','var(--green)')
+      +obTile('💰 Money from online clients',money+' LE','what they actually paid (packages: the agreed fee)','var(--green)')
+      +obTile('⏳ Waiting for an answer',wait,wait?'go to Reservations to accept or reject':'nothing waiting',wait?'var(--amber)':'')
+    +'</div>'
+    +'<div class="grid-4 mb-16">'
+      +obTile('✔ Accepted',accepted,pct(accepted,n-wait)+' of the ones answered')
+      +obTile('✖ Rejected by us',rej,'',rej?'var(--red)':'')
+      +obTile('🚫 Cancelled / No-show',canc+ns,canc+' cancelled · '+ns+' no-show',(canc+ns)?'var(--red)':'')
+      +obTile('❔ Not marked',nm,'confirmed, date passed, no check-in found',nm?'var(--amber)':'')
+    +'</div>'
+    +card('📣 How they heard about us',srcHtml,'"Came / accepted" = room bookings where the client showed up, plus accepted packages. Money is what those clients paid on the booked day.')
+    +card('🆕 New or returning clients','<div class="grid-4">'
+      +obTile('First time at SpaceCo',first.length,pct(first.length,n)+' of online bookings')
+      +obTile('Been here before',ret,pct(ret,n))
+      +obTile('First-timers who came',firstCame.length,'')
+      +obTile('…and came back again later',firstBack,firstCame.length?pct(firstBack,firstCame.length)+' became returning clients':'','var(--green)')
+      +'</div>','Matched by phone number against the Client Log.')
+    +'<div class="grid-2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;">'
+      +card('🚪 Most booked rooms and packages',obBars(toRows(rooms)))
+      +card('📅 Busiest days',obBars(toRows(days,WD)))
+      +card('🕐 Time of day',obBars(toRows(tod,['Morning (before 12)','Afternoon (12–5 PM)','Evening (after 5 PM)'])))
+      +card('⏱ How far ahead they book',obBars(toRows(lead,['Same day','1 day before','2–6 days before','1–4 weeks before','A month or more'])))
+    +'</div>'
+    +card('📈 Trend — online bookings per '+(monthly?'month':'week'),obBars(trRows))
+    +card('📋 All online bookings in this period'
+        +(C.hiddenCount?' <label style="font-weight:400;font-size:12px;margin-left:10px;"><input type="checkbox" style="appearance:auto;width:auto;" '+(_obShowHidden?'checked':'')+' onchange="_obShowHidden=this.checked;obRender();"> show '+C.hiddenCount+' left out as tests</label>':''),
+      rows?'<div class="table-wrap"><table><thead><tr><th>Received</th><th>For</th><th>Room</th><th>Client</th><th>Heard from</th><th>Status</th><th>Paid</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+          :'<div style="color:var(--text3);font-size:13px;">No online bookings in this period</div>',
+      'Press 🚫 Test on any booking that was a test or a mistake — it stays in this list (faded) but is left out of all the numbers above.');
+}
+var _obPrevShowPage=showPage;
+showPage=function(id,btn){var r=_obPrevShowPage.apply(this,arguments);if(id==='onlinestats'){try{obRender();}catch(e){console.warn(e);document.getElementById('ob-root').innerHTML='<div class="alert alert-danger">This page could not be built: '+_escH(e.message)+'</div>';}}return r;};
 
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
