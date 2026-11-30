@@ -17272,6 +17272,84 @@ seCats=function(){return _prPrevSeCats().filter(function(c){return c!=='Salaries
 var _prPrevShowPage=showPage;
 showPage=function(id,btn){var r=_prPrevShowPage.apply(this,arguments);if(id==='payroll'){prRender().catch(function(e){console.warn(e);document.getElementById('pr-root').innerHTML='<div class="alert alert-danger">This page could not be built: '+_escH(e.message)+'</div>';});}return r;};
 
+
+// ============================================================
+// TOP PERFORMERS → OVERALL TOP 10. How it chooses:
+//  1. all visits in the chosen period (Client Log), one line per client profile;
+//  2. top 10 by total spent + top 10 by number of visits, merged with no repeats
+//     (up to 20 — fewer when someone is in both lists);
+//  3. inside the pool each client is placed by money and by visits (1st = 100 points,
+//     last = 0; robust to one huge spender), averaged with the chosen weight;
+//  4. ranked by that score (ties: more spent, then more visits) → the overall top 10.
+// ============================================================
+var _toPeriod='all',_toFrom='',_toTo='',_toWeight='50',_toShowPool=false;
+function toRange(){
+  var t=today(),d=new Date(t+'T00:00:00'),back=function(m){var x=new Date(d);x.setMonth(x.getMonth()-m);x.setDate(x.getDate()+1);return obDay(x.toISOString());};
+  if(_toPeriod==='year')return [t.slice(0,4)+'-01-01',t];
+  if(_toPeriod==='12m')return [back(12),t];
+  if(_toPeriod==='6m')return [back(6),t];
+  if(_toPeriod==='3m')return [back(3),t];
+  if(_toPeriod==='month')return [t.slice(0,8)+'01',t];
+  if(_toPeriod==='custom')return [_toFrom||'2000-01-01',_toTo||t];
+  return ['2000-01-01','2999-12-31'];
+}
+function toCompute(){
+  var rg=toRange(),wS=(+_toWeight||50)/100,wV=1-wS;
+  var visits=(clients||[]).filter(function(v){return v&&v.date>=rg[0]&&v.date<=rg[1];});
+  var board=buildLeaderboard(visits);
+  var bySpent=board.slice().sort(function(a,b){return b.spent-a.spent||b.visits-a.visits;});
+  var byVisits=board.slice().sort(function(a,b){return b.visits-a.visits||b.spent-a.spent;});
+  var topS=bySpent.slice(0,10),topV=byVisits.slice(0,10),pool={};
+  topS.forEach(function(e,i){pool[e.profileId]=Object.assign({},e,{sRank:i+1});});
+  topV.forEach(function(e,i){pool[e.profileId]=pool[e.profileId]||Object.assign({},e);pool[e.profileId].vRank=i+1;});
+  var list=Object.keys(pool).map(function(k){return pool[k];});
+  // position inside the pool on each measure (ties share a position), turned into 0–100
+  var N=list.length,pos=function(key){var srt=list.slice().sort(function(a,b){return b[key]-a[key];});var out={};list.forEach(function(e){out[e.profileId]=srt.findIndex(function(x){return x[key]===e[key];})+1;});return out;};
+  var pS=pos('spent'),pV=pos('visits');
+  list.forEach(function(e){e.pS=pS[e.profileId];e.pV=pV[e.profileId];e.sScore=N>1?(N-e.pS)/(N-1)*100:100;e.vScore=N>1?(N-e.pV)/(N-1)*100:100;e.score=Math.round((e.sScore*wS+e.vScore*wV)*10)/10;});
+  list.sort(function(a,b){return b.score-a.score||b.spent-a.spent||b.visits-a.visits;});
+  return {rg:rg,list:list,clients:board.length,visits:visits.length,both:list.filter(function(e){return e.sRank&&e.vRank;}).length,lastDate:{},all:visits};
+}
+function toSet(k,v){if(k==='p')_toPeriod=v;else if(k==='w')_toWeight=v;else if(k==='from'){_toFrom=v;_toPeriod='custom';}else if(k==='to'){_toTo=v;_toPeriod='custom';}else if(k==='pool')_toShowPool=v;renderTopOverall();}
+function renderTopOverall(){
+  var page=document.getElementById('page-topclients');if(!page)return;
+  var box=document.getElementById('top-overall');
+  if(!box){box=document.createElement('div');box.id='top-overall';box.style.marginTop='28px';page.appendChild(box);}
+  var esc=_escH,C=toCompute();
+  var opt=function(cur,v,t){return '<option value="'+v+'"'+(cur===v?' selected':'')+'>'+t+'</option>';};
+  var row=function(e,i){
+    var p=(clientProfiles||[]).find(function(x){return x.id===e.profileId;})||{name:'Unknown',phone:''};
+    var last=getLastVisitDate(e.profileId,C.all),medal=i<3?RANK_MEDALS[i]:'#'+(i+1);
+    var tags=(e.sRank?'<span class="badge badge-green" title="Place in the top 10 by money">💰 #'+e.sRank+'</span> ':'')+(e.vRank?'<span class="badge badge-blue" title="Place in the top 10 by visits">🔁 #'+e.vRank+'</span>':'');
+    return '<tr'+(i<3?' style="background:'+RANK_BG[i]+';"':'')+'><td style="font-weight:700;">'+medal+'</td><td><strong>'+esc(p.name)+'</strong><div style="font-size:11px;color:var(--text3);">'+esc(p.phone||'')+'</div></td>'
+      +'<td>'+tags+'</td><td><span class="badge badge-blue">'+e.visits+'</span></td><td class="money money-green">'+Math.round(e.spent).toLocaleString('en-US')+' LE</td>'
+      +'<td class="money" style="font-size:12px;">'+(e.visits?Math.round(e.spent/e.visits):0)+' LE</td><td style="font-size:12px;">'+esc(getFavRoom(e.rooms))+'</td><td style="font-size:12px;">'+last+'</td>'
+      +'<td><div style="display:flex;align-items:center;gap:6px;"><div style="width:60px;height:8px;border-radius:4px;background:var(--bg3);"><div style="width:'+e.score+'%;height:8px;border-radius:4px;background:var(--accent);"></div></div><strong>'+e.score+'</strong></div></td></tr>';
+  };
+  var top=C.list.slice(0,10),rest=C.list.slice(10);
+  var thead='<thead><tr><th style="width:44px;">Rank</th><th>Client</th><th>In the top 10 by</th><th>Visits</th><th>Total spent</th><th>Avg / visit</th><th>Fav room</th><th>Last visit</th><th>Overall score</th></tr></thead>';
+  box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">'
+    +'<div style="font-size:13px;font-weight:600;color:var(--text2);text-transform:uppercase;letter-spacing:1px;">🌟 Overall Top 10 — money and visits together</div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">'
+    +'<select onchange="toSet(\'p\',this.value)" style="width:auto;">'+opt(_toPeriod,'all','All time')+opt(_toPeriod,'year','This year')+opt(_toPeriod,'12m','Last 12 months')+opt(_toPeriod,'6m','Last 6 months')+opt(_toPeriod,'3m','Last 3 months')+opt(_toPeriod,'month','This month')+opt(_toPeriod,'custom','Choose dates')+'</select>'
+    +(_toPeriod==='custom'?'<input type="date" value="'+esc(_toFrom)+'" onchange="toSet(\'from\',this.value)" style="width:auto;"><input type="date" value="'+esc(_toTo||today())+'" onchange="toSet(\'to\',this.value)" style="width:auto;">':'')
+    +'<select onchange="toSet(\'w\',this.value)" style="width:auto;" title="How much money counts against visits">'+opt(_toWeight,'50','Balanced (50% money · 50% visits)')+opt(_toWeight,'70','More on money (70 · 30)')+opt(_toWeight,'30','More on visits (30 · 70)')+'</select>'
+    +'</div></div>'
+    +'<div class="card"><div style="font-size:12px;color:var(--text3);margin-bottom:10px;">'
+    +(C.rg[0]==='2000-01-01'?'All time':formatDate(C.rg[0])+' – '+formatDate(C.rg[1]))+' · '+C.visits.toLocaleString('en-US')+' visits by '+C.clients+' clients · pool: top 10 by money + top 10 by visits = <strong>'+C.list.length+' clients</strong>'+(C.both?' ('+C.both+' are in both lists)':'')+' · ranked by overall score</div>'
+    +'<div class="table-wrap"><table>'+thead+'<tbody>'+(top.length?top.map(row).join(''):'<tr class="empty-row"><td colspan="9">No visits in this period</td></tr>')+'</tbody></table></div>'
+    +(rest.length?'<div style="margin-top:10px;"><button class="btn btn-outline btn-sm" onclick="toSet(\'pool\','+(!_toShowPool)+')">'+(_toShowPool?'▲ Hide':'▼ Show')+' the other '+rest.length+' in the pool</button></div>'
+      +(_toShowPool?'<div class="table-wrap" style="margin-top:8px;opacity:.85;"><table>'+thead+'<tbody>'+rest.map(function(e,i){return row(e,i+10);}).join('')+'</tbody></table></div>':''):'')
+    +'<details style="margin-top:12px;font-size:12px;color:var(--text3);"><summary style="cursor:pointer;">How this list is chosen</summary><ol style="margin:8px 0 0 18px;line-height:1.7;">'
+    +'<li>Every visit in the chosen period is added up per client (merged profiles count as one person).</li>'
+    +'<li>The 10 clients who spent the most and the 10 with the most visits are put together, with no repeats.</li>'
+    +'<li>Inside that pool, everyone is placed in order twice: once by money spent and once by number of visits. First place is worth 100 points and last place 0, so one very big spender cannot push everyone else down.</li>'
+    +'<li>The overall score is the average of the two, using the weight you choose (balanced = half and half). The 10 highest scores are the overall top 10. Ties go to who spent more, then who visited more.</li>'
+    +'</ol></details></div>';
+}
+var _toPrevRender=renderTopClients;
+renderTopClients=function(){var r;try{r=_toPrevRender.apply(this,arguments);}finally{try{renderTopOverall();}catch(e){console.warn(e);}}return r;};
+
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
 function acTempPassword(){
