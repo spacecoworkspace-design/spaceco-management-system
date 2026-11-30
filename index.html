@@ -17050,7 +17050,7 @@ async function prCheckLock(force){
 }
 function prCanSave(){
   if(!isAdmin){showToast('Payroll is for the owner and the admin only',true);return false;}
-  if(_prLocked!==true){showToast('Payroll is not protected in the database yet — nothing was saved',true);return false;}
+  if(_prLocked!==true){showToast('Checking the database protection — press the button again in a second',true);prCheckLock(true).then(function(ok){if(!ok)showToast('Payroll is not protected in the database yet — nothing was saved',true);prRender();});return false;}
   return true;
 }
 function prAudit(ym){try{auditLog('payroll_updated','Payroll updated'+(ym?' for '+ym:''));}catch(e){}}
@@ -17091,8 +17091,8 @@ function prSetView(v){_prView=v;prRender();}
 async function prRender(){
   var root=document.getElementById('pr-root');if(!root)return;
   if(!isAdmin){root.innerHTML='<div class="alert alert-danger">This page is for the owner and the admin only.</div>';return;}
-  if(!_prYm)_prYm=prYmNow();
-  if(_prLocked===null){root.innerHTML='<div style="padding:30px;color:var(--text3);">Checking the database protection…</div>';await prCheckLock();}
+  if(!_prYm)_prYm=(+today().slice(8)<=15)?prYmAdd(prYmNow(),-1):prYmNow();
+  if(_prLocked!==true){if(_prLocked===null)root.innerHTML='<div style="padding:30px;color:var(--text3);">Checking the database protection…</div>';await prCheckLock(true);}
   var esc=_escH,ym=_prYm,rows=prRows(ym),staffN=prStaff().length;
   var tot=0,paid=0;rows.forEach(function(r){tot+=r.net;paid+=r.paid;});
   var rem=Math.round((tot-paid)*100)/100,inc=0;try{inc=mbCompute(ym).rev.total||0;}catch(e){}
@@ -17199,8 +17199,9 @@ function prEditSave(empId){
   en.base=base;en.bonus=bonus;en.deduct=deduct;en.bonusNote=g('pr-e-bnote').trim();en.deductNote=g('pr-e-dnote').trim();en.note=g('pr-e-note').trim();en.updatedAt=new Date().toISOString();
   prSaveMonths(l,_prYm);closeModal('pr-modal');prRender();showToast('Saved');
 }
-function prPay(empId){
-  var esc=_escH,r=prRows(_prYm).find(function(x){return x.emp.id===empId;});if(!r)return;
+function prPay(empId){try{return _prPay(empId);}catch(e){console.warn(e);showToast('Could not open the payment window: '+e.message,true);}}
+function _prPay(empId){
+  var esc=_escH,r=prRows(_prYm).find(function(x){return x.emp.id===empId;});if(!r){showToast('Not on the payroll for '+prYmLabel(_prYm),true);return;}
   var hist=r.payments.length?'<div class="table-wrap" style="margin-bottom:12px;"><table><thead><tr><th>Date</th><th>Amount</th><th>By</th><th>Note</th><th></th></tr></thead><tbody>'
     +r.payments.map(function(p){return '<tr><td style="white-space:nowrap;">'+formatDate(p.date)+'</td><td class="money">'+prLE(p.amount)+'</td><td style="font-size:12px;">'+esc(PR_METHODS[p.method]||p.method||'')+'</td><td style="font-size:12px;">'+esc(p.note||'')+'</td><td><button class="btn btn-danger btn-sm" onclick="prPayDel(\''+esc(empId)+'\',\''+esc(p.id)+'\')">🗑</button></td></tr>';}).join('')
     +'</tbody></table></div>':'';
@@ -17214,7 +17215,8 @@ function prPay(empId){
     +'<div class="form-group"><label>Note</label><input type="text" id="pr-p-note" maxlength="120" placeholder="e.g. advance, final payment"></div>'
     +'</div><button class="btn btn-full" style="background:var(--green);color:#fff;" onclick="prPaySave(\''+esc(empId)+'\')">💵 Record payment</button>');
 }
-function prPaySave(empId){
+function prPaySave(empId){try{return _prPaySave(empId);}catch(e){console.warn(e);showToast('Could not record the payment: '+e.message,true);}}
+function _prPaySave(empId){
   if(!prCanSave())return;
   var amount=prNum(document.getElementById('pr-p-amount').value),date=document.getElementById('pr-p-date').value;
   if(!(amount>0)){showToast('Enter the amount paid',true);return;}
@@ -17223,7 +17225,7 @@ function prPaySave(empId){
   if(r&&amount>r.remaining+0.001&&!confirm('This is more than what is left ('+prLE(r.remaining)+'). Record it anyway?'))return;
   var l=prMonths(),en=prEntry(l,_prYm,empId);en.payments=en.payments||[];
   en.payments.push({id:'pay_'+Date.now().toString(36),date:date,amount:amount,method:document.getElementById('pr-p-method').value,note:document.getElementById('pr-p-note').value.trim(),by:currentStaffName,at:new Date().toISOString()});
-  prSaveMonths(l,_prYm);prRender();prPay(empId);showToast('Payment recorded');
+  prSaveMonths(l,_prYm);prRender();prPay(empId);showToast('Payment recorded — '+prLE(amount));
 }
 function prPayDel(empId,payId){
   if(!prCanSave())return;
