@@ -648,6 +648,7 @@
       <button class="nav-item admin-only" data-page="reports" onclick="showPage(&#39;reports&#39;,this)"><span class="nav-icon">📊</span> Reports</button>
       <button class="nav-item admin-only" data-page="monthlyreport" onclick="showPage(&#39;monthlyreport&#39;,this)"><span class="nav-icon">📑</span> Monthly Report</button>
       <button class="nav-item admin-only" data-page="onlinestats" id="nav-onlinestats" onclick="showPage('onlinestats',this)"><span class="nav-icon">🌐</span> Online Bookings</button>
+      <button class="nav-item admin-only" data-page="payroll" id="nav-payroll" onclick="showPage('payroll',this)"><span class="nav-icon">💼</span> Payroll</button>
       <button class="nav-item admin-only" data-page="vault" onclick="showPage(&#39;vault&#39;,this)"><span class="nav-icon">🏦</span> SPACECO VAULT</button>
       <button class="nav-item" data-page="staffdebts" id="nav-staffdebts" onclick="showPage('staffdebts',this);renderStaffDebts();"><span class="nav-icon">🤝</span> Staff Debts <span id="staffdebts-badge" style="display:none;background:var(--amber);color:#1a1305;border-radius:10px;font-size:10px;padding:1px 6px;margin-left:4px;">0</span></button>
       <button class="nav-item" data-page="expenses" onclick="showPage(&#39;expenses&#39;,this);renderExpenses();"><span class="nav-icon">💸</span> Expenses</button>
@@ -1320,7 +1321,7 @@
       <select id="exp-filter-cat" onchange="renderExpenses()" style="width:160px;">
         <option value="">All Categories</option>
         <option>Rent</option><option>Utilities</option><option>Supplies</option>
-        <option>Maintenance</option><option>Salaries</option><option>Marketing</option>
+        <option>Maintenance</option><option>Marketing</option>
         <option>Food &amp; Drinks Stock</option><option>Other</option>
       </select>
     </div>
@@ -1540,6 +1541,7 @@
 <!-- ACTIVITY LOG PAGE -->
 <div id="page-bizinfo" class="page"><div id="bi-root"></div></div>
 <div id="page-onlinestats" class="page"><div id="ob-root"></div></div>
+<div id="page-payroll" class="page"><div id="pr-root"></div></div>
 <div id="page-auditlog" class="page">
   <div class="page-header flex-between">
     <div><div class="page-title">🧾 Activity Log</div><div class="page-sub">Who did what, and when — payments, deletions, price changes, voided check-ins, sign-ins</div></div>
@@ -17006,6 +17008,270 @@ function obRender(){
 var _obPrevShowPage=showPage;
 showPage=function(id,btn){var r=_obPrevShowPage.apply(this,arguments);if(id==='onlinestats'){try{obRender();}catch(e){console.warn(e);document.getElementById('ob-root').innerHTML='<div class="alert alert-danger">This page could not be built: '+_escH(e.message)+'</div>';}}return r;};
 
+
+// ============================================================
+// PAYROLL (owner + admin only). Salaries live in spaceco_kv rows whose key starts
+// with 'private:' — the database refuses those rows to staff accounts
+// (supabase/sql/05_private_payroll.sql). The page will not save anything until the
+// database confirms that protection (rpc spaceco_private_locked). Never written to
+// this device's local storage. Audit entries never carry names or amounts.
+//   private:payrollStaff  = [{id,name,role,base,method,from:'YYYY-MM',active,notes}]
+//   private:payrollMonths = [{id:'YYYY-MM|empId',ym,empId,base,bonus,bonusNote,deduct,deductNote,note,payments:[{id,date,amount,method,note,by}]}]
+// Salaries are paid from the month's income: they count in the Monthly Report
+// (Salaries line) for the month worked, never in a shift drawer.
+// ============================================================
+PAGE_TO_CATEGORY.payroll='finance';
+var PR_STAFF='private:payrollStaff',PR_MONTHS='private:payrollMonths';
+MG_LISTS.push(PR_STAFF,PR_MONTHS);
+try{Object.keys(localStorage).forEach(function(k){if(k.indexOf('spaceco_private:')===0)localStorage.removeItem(k);});}catch(e){}
+var _prPrevKvSave=kvSaveOne;
+kvSaveOne=async function(key,val){var r=_prPrevKvSave.apply(this,arguments);if(String(key).indexOf('private:')===0){try{localStorage.removeItem('spaceco_'+key);}catch(e){}}return r;};
+var _prPrevSaveData=saveData;
+saveData=function(key,val){var r=_prPrevSaveData.apply(this,arguments);if(String(key).indexOf('private:')===0){try{localStorage.removeItem('spaceco_'+key);}catch(e){}}return r;};
+var _prPrevLoadData=loadData;
+loadData=function(key,def){if(String(key).indexOf('private:')===0)return (key in _sbCache)?_sbCache[key]:def;return _prPrevLoadData.apply(this,arguments);};
+
+var _prYm='',_prLocked=null,_prView='month';
+var PR_METHODS={cash:'Cash',instapay:'Instapay',bank:'Bank transfer',other:'Other'};
+function prLE(n){n=Math.round((+n||0)*100)/100;return n.toLocaleString('en-US')+' LE';}
+function prNum(v){var n=parseFloat(v);return isFinite(n)?Math.round(n*100)/100:0;}
+function prYmNow(){return today().slice(0,7);}
+function prYmLabel(ym){var M=['January','February','March','April','May','June','July','August','September','October','November','December'];return M[+ym.slice(5,7)-1]+' '+ym.slice(0,4);}
+function prYmAdd(ym,n){var y=+ym.slice(0,4),m=+ym.slice(5,7)-1+n;y+=Math.floor(m/12);m=((m%12)+12)%12;return y+'-'+String(m+1).padStart(2,'0');}
+function prStaff(){return (loadData(PR_STAFF,[])||[]).slice();}
+function prMonths(){return (loadData(PR_MONTHS,[])||[]).slice();}
+async function prCheckLock(force){
+  if(_prLocked===true&&!force)return true;
+  try{
+    var r=await fetch(SUPABASE_URL+'/rest/v1/rpc/spaceco_private_locked',{method:'POST',headers:{apikey:SUPABASE_ANON_KEY,Authorization:'Bearer '+SUPABASE_ANON_KEY,'Content-Type':'application/json'},body:'{}'});
+    var j=r.ok?await r.json():null;_prLocked=(j===true);
+  }catch(e){_prLocked=false;}
+  return _prLocked;
+}
+function prCanSave(){
+  if(!isAdmin){showToast('Payroll is for the owner and the admin only',true);return false;}
+  if(_prLocked!==true){showToast('Payroll is not protected in the database yet — nothing was saved',true);return false;}
+  return true;
+}
+function prAudit(ym){try{auditLog('payroll_updated','Payroll updated'+(ym?' for '+ym:''));}catch(e){}}
+// one row per person for a month: saved values, or the person's monthly salary
+function prRows(ym){
+  var ents={};prMonths().forEach(function(x){if(x.ym===ym)ents[x.empId]=x;});
+  var rows=[];
+  prStaff().forEach(function(emp){
+    var en=ents[emp.id];
+    if(!en&&(!emp.active||(emp.from&&emp.from>ym)))return;
+    var base=en?prNum(en.base):prNum(emp.base),bonus=en?prNum(en.bonus):0,deduct=en?prNum(en.deduct):0;
+    var pays=(en&&en.payments)||[],paid=pays.reduce(function(a,p){return a+prNum(p.amount);},0);
+    var net=Math.round((base+bonus-deduct)*100)/100,rem=Math.round((net-paid)*100)/100;
+    rows.push({emp:emp,entry:en||null,base:base,bonus:bonus,deduct:deduct,net:net,paid:paid,remaining:rem,payments:pays,
+      status:net<=0&&paid<=0?'none':(rem<=0?'paid':(paid>0?'part':'unpaid'))});
+  });
+  return rows.sort(function(a,b){return String(a.emp.name).localeCompare(String(b.emp.name));});
+}
+function prMonthTotal(ym){return prRows(ym).reduce(function(a,r){return a+r.net;},0);}
+function prWorkInfo(name,ym){
+  var days={};
+  (loadData('shiftPayments',[])||[]).forEach(function(x){if(x&&x.cashier===name&&String(x.date||'').slice(0,7)===ym)days[x.date]=1;});
+  (clients||[]).forEach(function(c){if(c&&c.cashier===name&&String(c.date||'').slice(0,7)===ym)days[c.date]=1;});
+  var cov=0,owed=0;(loadData('staffDebts',[])||[]).forEach(function(d){if(String(d.date||'').slice(0,7)!==ym)return;if(d.coveredBy===name)cov++;if(d.owedBy===name)owed++;});
+  return {days:Object.keys(days).length,covered:cov,coveredFor:owed};
+}
+function prEntry(list,ym,empId){
+  var id=ym+'|'+empId,en=list.find(function(x){return x.id===id;});
+  if(!en){var emp=prStaff().find(function(e){return e.id===empId;})||{};
+    en={id:id,ym:ym,empId:empId,base:prNum(emp.base),bonus:0,bonusNote:'',deduct:0,deductNote:'',note:'',payments:[]};list.push(en);}
+  return en;
+}
+function prSaveMonths(list,ym){_sbCache[PR_MONTHS]=list;saveData(PR_MONTHS,list);prAudit(ym);_mbCache={};}
+function prSaveStaffList(list){_sbCache[PR_STAFF]=list;saveData(PR_STAFF,list);prAudit('');_mbCache={};}
+function prSetYm(ym){_prYm=ym;prRender();}
+function prSetView(v){_prView=v;prRender();}
+
+async function prRender(){
+  var root=document.getElementById('pr-root');if(!root)return;
+  if(!isAdmin){root.innerHTML='<div class="alert alert-danger">This page is for the owner and the admin only.</div>';return;}
+  if(!_prYm)_prYm=prYmNow();
+  if(_prLocked===null){root.innerHTML='<div style="padding:30px;color:var(--text3);">Checking the database protection…</div>';await prCheckLock();}
+  var esc=_escH,ym=_prYm,rows=prRows(ym),staffN=prStaff().length;
+  var tot=0,paid=0;rows.forEach(function(r){tot+=r.net;paid+=r.paid;});
+  var rem=Math.round((tot-paid)*100)/100,inc=0;try{inc=mbCompute(ym).rev.total||0;}catch(e){}
+  var lockBox=_prLocked===true?'':'<div class="alert alert-danger" style="margin-bottom:14px;"><strong>One step needed before salaries can be saved.</strong> The database must first be told to hide salaries from staff accounts. Run <code>supabase/sql/05_private_payroll.sql</code> in Supabase → SQL Editor, then press <button class="btn btn-sm btn-outline" onclick="prCheckLock(true).then(prRender)">Check again</button>. Until then nothing on this page is saved.</div>';
+  var head='<div class="page-header flex-between" style="flex-wrap:wrap;gap:10px;"><div><div class="page-title">💼 Payroll</div><div class="page-sub">Salaries — only you and the owner can see this page and its data · paid from the month\'s income</div></div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">'
+    +'<button class="btn btn-outline btn-sm" onclick="prSetYm(prYmAdd(_prYm,-1))">‹</button><strong style="min-width:130px;text-align:center;">'+prYmLabel(ym)+'</strong><button class="btn btn-outline btn-sm" onclick="prSetYm(prYmAdd(_prYm,1))">›</button>'
+    +'<button class="btn btn-outline btn-sm" onclick="prSetView(_prView===\'month\'?\'year\':\'month\')">'+(_prView==='month'?'📅 Year view':'🗓 Month view')+'</button>'
+    +'<button class="btn btn-outline btn-sm" onclick="prTeam()">👥 Team &amp; salaries</button>'
+    +'<button class="btn btn-outline btn-sm" onclick="prPrintMonth()">🖨 Print month</button></div></div>';
+  if(!staffN){root.innerHTML=head+lockBox+'<div class="card" style="text-align:center;padding:30px;"><div style="font-size:15px;margin-bottom:10px;">No one on the payroll yet.</div><button class="btn btn-primary" onclick="prTeam()">👥 Add the team and their salaries</button></div>';return;}
+  if(_prView==='year'){root.innerHTML=head+lockBox+prYearHtml(ym.slice(0,4));return;}
+  var tile=function(l,v,sub,c){return '<div class="stat"><div class="stat-label">'+l+'</div><div class="stat-value money"'+(c?' style="color:'+c+';"':'')+'>'+v+'</div>'+(sub?'<div class="stat-sub">'+sub+'</div>':'')+'</div>';};
+  var ST={paid:['Paid','badge-green'],part:['Part paid','badge-amber'],unpaid:['Not paid','badge-red'],none:['—','']};
+  var trs=rows.map(function(r){
+    var w=prWorkInfo(r.emp.name,ym),st=ST[r.status];
+    var notes=[];if(r.entry&&r.entry.bonusNote)notes.push('Bonus: '+esc(r.entry.bonusNote));if(r.entry&&r.entry.deductNote)notes.push('Deduction: '+esc(r.entry.deductNote));if(r.entry&&r.entry.note)notes.push(esc(r.entry.note));
+    return '<tr><td><strong>'+esc(r.emp.name)+'</strong><div style="font-size:11px;color:var(--text3);">'+esc(r.emp.role||'')+(r.entry?'':' · from monthly salary')+'</div>'+(notes.length?'<div style="font-size:11px;color:var(--text3);">'+notes.join(' · ')+'</div>':'')+'</td>'
+      +'<td style="font-size:12px;white-space:nowrap;">'+w.days+' day'+(w.days===1?'':'s')+(w.covered||w.coveredFor?'<div style="font-size:11px;color:var(--text3);">covered '+w.covered+' · was covered '+w.coveredFor+'</div>':'')+'</td>'
+      +'<td class="money">'+prLE(r.base)+'</td><td class="money" style="color:var(--green);">'+(r.bonus?'+'+prLE(r.bonus):'—')+'</td><td class="money" style="color:var(--red);">'+(r.deduct?'−'+prLE(r.deduct):'—')+'</td>'
+      +'<td class="money"><strong>'+prLE(r.net)+'</strong></td><td class="money">'+prLE(r.paid)+'</td><td class="money" style="color:'+(r.remaining>0?'var(--amber)':'var(--green)')+';">'+prLE(r.remaining)+'</td>'
+      +'<td><span class="badge '+st[1]+'">'+st[0]+'</span></td>'
+      +'<td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" onclick="prEdit(\''+esc(r.emp.id)+'\')" title="Salary, bonus, deduction">✏️</button> '
+      +'<button class="btn btn-sm" style="background:var(--green);color:#fff;" onclick="prPay(\''+esc(r.emp.id)+'\')" title="Record a payment (full, part or an advance)">💵 Pay</button> '
+      +'<button class="btn btn-outline btn-sm" onclick="prSlip(\''+esc(r.emp.id)+'\')" title="Print a payslip">🧾</button></td></tr>';
+  }).join('');
+  root.innerHTML=head+lockBox
+    +'<div class="grid-4 mb-16">'+tile('Payroll this month',prLE(tot),rows.length+' people')+tile('Paid',prLE(paid),'','var(--green)')+tile('Still to pay',prLE(rem),'',rem>0?'var(--amber)':'var(--green)')
+    +tile('Share of the month\'s income',inc?Math.round(tot/inc*100)+'%':'—','income '+prLE(inc),inc&&tot/inc>0.5?'var(--red)':'')+'</div>'
+    +'<div class="card"><div class="table-wrap"><table><thead><tr><th>Person</th><th>Worked</th><th>Salary</th><th>Bonus</th><th>Deduction</th><th>To pay</th><th>Paid</th><th>Left</th><th>Status</th><th></th></tr></thead><tbody>'
+    +(trs||'<tr class="empty-row"><td colspan="10">No one on the payroll this month</td></tr>')
+    +'</tbody><tfoot><tr><td colspan="5"><strong>Total</strong></td><td class="money"><strong>'+prLE(tot)+'</strong></td><td class="money">'+prLE(paid)+'</td><td class="money">'+prLE(rem)+'</td><td colspan="2"></td></tr></tfoot></table></div>'
+    +'<div style="font-size:12px;color:var(--text3);margin-top:8px;">"Worked" counts the days each person handled payments as cashier, and covered shifts from Staff Debts — to help with bonuses and deductions. Pay part of a salary early (an advance) with 💵 Pay; it is taken off what is left. The total counts as Salaries in the Monthly Report for '+prYmLabel(ym)+'.</div></div>';
+}
+function prYearHtml(y){
+  var esc=_escH,ms=[];for(var i=1;i<=12;i++)ms.push(y+'-'+String(i).padStart(2,'0'));
+  var per={},tot=ms.map(function(){return 0;});
+  ms.forEach(function(m,i){prRows(m).forEach(function(r){var k=r.emp.id;per[k]=per[k]||{name:r.emp.name,v:ms.map(function(){return 0;}),paid:0};per[k].v[i]=r.net;per[k].paid+=r.paid;tot[i]+=r.net;});});
+  var M=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var body=Object.keys(per).map(function(k){var p=per[k],s=p.v.reduce(function(a,b){return a+b;},0);
+    return '<tr><td><strong>'+esc(p.name)+'</strong></td>'+p.v.map(function(v){return '<td class="money" style="font-size:12px;">'+(v?Math.round(v).toLocaleString('en-US'):'—')+'</td>';}).join('')+'<td class="money"><strong>'+prLE(s)+'</strong><div style="font-size:11px;color:var(--text3);">paid '+prLE(p.paid)+'</div></td></tr>';}).join('');
+  var all=tot.reduce(function(a,b){return a+b;},0);
+  return '<div class="card"><div class="card-title">📅 Payroll '+y+' (to pay per month)</div><div class="table-wrap"><table><thead><tr><th>Person</th>'+M.map(function(m){return '<th>'+m+'</th>';}).join('')+'<th>Year</th></tr></thead><tbody>'
+    +(body||'<tr class="empty-row"><td colspan="14">Nothing yet</td></tr>')+'</tbody><tfoot><tr><td><strong>Total</strong></td>'+tot.map(function(v){return '<td class="money" style="font-size:12px;"><strong>'+(v?Math.round(v).toLocaleString('en-US'):'—')+'</strong></td>';}).join('')+'<td class="money"><strong>'+prLE(all)+'</strong></td></tr></tfoot></table></div></div>';
+}
+function prModal(title,html){document.getElementById('pr-modal-title').textContent=title;document.getElementById('pr-modal-body').innerHTML=html;openModal('pr-modal');}
+function prMethodSelect(id,v){return '<select id="'+id+'">'+Object.keys(PR_METHODS).map(function(k){return '<option value="'+k+'"'+(k===v?' selected':'')+'>'+PR_METHODS[k]+'</option>';}).join('')+'</select>';}
+// ── team ──
+function prTeam(editId){
+  var esc=_escH,l=prStaff(),e=editId?l.find(function(x){return x.id===editId;}):null;
+  var list=l.length?'<div class="table-wrap" style="margin-bottom:14px;"><table><thead><tr><th>Name</th><th>Job</th><th>Monthly salary</th><th>Since</th><th></th></tr></thead><tbody>'
+    +l.map(function(x){return '<tr'+(x.active?'':' style="opacity:.5;"')+'><td><strong>'+esc(x.name)+'</strong>'+(x.active?'':' <span class="badge">stopped</span>')+'</td><td style="font-size:12px;">'+esc(x.role||'')+'</td><td class="money">'+prLE(x.base)+'</td><td style="font-size:12px;">'+(x.from?prYmLabel(x.from):'—')+'</td><td><button class="btn btn-outline btn-sm" onclick="prTeam(\''+esc(x.id)+'\')">✏️ Edit</button></td></tr>';}).join('')
+    +'</tbody></table></div>':'';
+  var names=[];(staff||[]).forEach(function(x){if(x&&x.name&&!l.some(function(y){return y.name===x.name;}))names.push(x.name);});
+  var quick=(!e&&names.length)?'<div style="font-size:12px;margin-bottom:8px;">From the staff list: '+names.map(function(n){return '<button class="btn btn-outline btn-sm" onclick="document.getElementById(\'pr-t-name\').value=this.textContent">'+esc(n)+'</button>';}).join(' ')+'</div>':'';
+  prModal('👥 Team & salaries',list
+    +'<div style="font-weight:600;margin-bottom:8px;">'+(e?'Edit '+esc(e.name):'Add a person')+'</div>'+quick
+    +'<div class="form-row" style="grid-template-columns:1fr 1fr;">'
+    +'<div class="form-group"><label>Name *</label><input type="text" id="pr-t-name" maxlength="60" value="'+esc(e?e.name:'')+'"></div>'
+    +'<div class="form-group"><label>Job</label><input type="text" id="pr-t-role" maxlength="60" placeholder="e.g. Receptionist" value="'+esc(e?e.role||'':'')+'"></div>'
+    +'<div class="form-group"><label>Monthly salary (LE) *</label><input type="number" id="pr-t-base" min="0" step="1" value="'+(e?prNum(e.base):'')+'"></div>'
+    +'<div class="form-group"><label>Usually paid by</label>'+prMethodSelect('pr-t-method',e?e.method:'cash')+'</div>'
+    +'<div class="form-group"><label>On the payroll from (month)</label><input type="month" id="pr-t-from" value="'+esc(e?e.from||'':_prYm||prYmNow())+'"></div>'
+    +'<div class="form-group"><label>Status</label><select id="pr-t-active"><option value="1"'+(!e||e.active?' selected':'')+'>Working</option><option value="0"'+(e&&!e.active?' selected':'')+'>Stopped (keep history)</option></select></div>'
+    +'</div><div class="form-group"><label>Notes</label><input type="text" id="pr-t-notes" maxlength="200" value="'+esc(e?e.notes||'':'')+'"></div>'
+    +'<div style="font-size:12px;color:var(--text3);margin-bottom:10px;">A new monthly salary applies to months not yet edited. Months you already edited or paid keep their own numbers.</div>'
+    +'<div style="display:flex;gap:8px;">'+(e?'<button class="btn btn-outline" onclick="prTeam()">+ Add someone else</button>':'')+'<button class="btn btn-primary btn-full" onclick="prTeamSave(\''+(e?esc(e.id):'')+'\')">💾 Save</button></div>');
+}
+function prTeamSave(id){
+  if(!prCanSave())return;
+  var g=function(i){return document.getElementById(i).value;};
+  var name=g('pr-t-name').trim(),base=prNum(g('pr-t-base'));
+  if(!name){showToast('Enter a name',true);return;}
+  if(!(base>=0)||g('pr-t-base')===''){showToast('Enter the monthly salary',true);return;}
+  var l=prStaff();
+  if(l.some(function(x){return x.name.toLowerCase()===name.toLowerCase()&&x.id!==id;})){showToast(name+' is already on the payroll',true);return;}
+  var e=id?l.find(function(x){return x.id===id;}):null;
+  if(!e){e={id:'emp_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),createdAt:new Date().toISOString()};l.push(e);}
+  e.name=name;e.role=g('pr-t-role').trim();e.base=base;e.method=g('pr-t-method');e.from=g('pr-t-from')||prYmNow();e.active=g('pr-t-active')==='1';e.notes=g('pr-t-notes').trim();
+  prSaveStaffList(l);showToast('Saved');prTeam();prRender();
+}
+// ── one person's month ──
+function prEdit(empId){
+  var esc=_escH,r=prRows(_prYm).find(function(x){return x.emp.id===empId;});if(!r)return;var en=r.entry||{};
+  prModal('✏️ '+r.emp.name+' — '+prYmLabel(_prYm),
+    '<div class="form-row" style="grid-template-columns:1fr 1fr;">'
+    +'<div class="form-group"><label>Salary for this month (LE)</label><input type="number" id="pr-e-base" min="0" value="'+r.base+'"></div><div></div>'
+    +'<div class="form-group"><label>Bonus (LE)</label><input type="number" id="pr-e-bonus" min="0" value="'+(r.bonus||'')+'"></div>'
+    +'<div class="form-group"><label>Bonus reason</label><input type="text" id="pr-e-bnote" maxlength="120" placeholder="e.g. covered 3 extra shifts" value="'+esc(en.bonusNote||'')+'"></div>'
+    +'<div class="form-group"><label>Deduction (LE)</label><input type="number" id="pr-e-deduct" min="0" value="'+(r.deduct||'')+'"></div>'
+    +'<div class="form-group"><label>Deduction reason</label><input type="text" id="pr-e-dnote" maxlength="120" placeholder="e.g. 2 days absent, cash shortage" value="'+esc(en.deductNote||'')+'"></div>'
+    +'</div><div class="form-group"><label>Note</label><input type="text" id="pr-e-note" maxlength="200" value="'+esc(en.note||'')+'"></div>'
+    +'<div id="pr-e-net" style="font-size:14px;margin:6px 0 12px;"></div>'
+    +'<button class="btn btn-primary btn-full" onclick="prEditSave(\''+esc(empId)+'\')">💾 Save</button>');
+  var upd=function(){var n=prNum(document.getElementById('pr-e-base').value)+prNum(document.getElementById('pr-e-bonus').value)-prNum(document.getElementById('pr-e-deduct').value);document.getElementById('pr-e-net').innerHTML='To pay this month: <strong>'+prLE(n)+'</strong>';};
+  ['pr-e-base','pr-e-bonus','pr-e-deduct'].forEach(function(i){document.getElementById(i).oninput=upd;});upd();
+}
+function prEditSave(empId){
+  if(!prCanSave())return;
+  var g=function(i){return document.getElementById(i).value;};
+  var base=prNum(g('pr-e-base')),bonus=prNum(g('pr-e-bonus')),deduct=prNum(g('pr-e-deduct'));
+  if(base<0||bonus<0||deduct<0){showToast('Amounts cannot be negative',true);return;}
+  var l=prMonths(),en=prEntry(l,_prYm,empId);
+  en.base=base;en.bonus=bonus;en.deduct=deduct;en.bonusNote=g('pr-e-bnote').trim();en.deductNote=g('pr-e-dnote').trim();en.note=g('pr-e-note').trim();en.updatedAt=new Date().toISOString();
+  prSaveMonths(l,_prYm);closeModal('pr-modal');prRender();showToast('Saved');
+}
+function prPay(empId){
+  var esc=_escH,r=prRows(_prYm).find(function(x){return x.emp.id===empId;});if(!r)return;
+  var hist=r.payments.length?'<div class="table-wrap" style="margin-bottom:12px;"><table><thead><tr><th>Date</th><th>Amount</th><th>By</th><th>Note</th><th></th></tr></thead><tbody>'
+    +r.payments.map(function(p){return '<tr><td style="white-space:nowrap;">'+formatDate(p.date)+'</td><td class="money">'+prLE(p.amount)+'</td><td style="font-size:12px;">'+esc(PR_METHODS[p.method]||p.method||'')+'</td><td style="font-size:12px;">'+esc(p.note||'')+'</td><td><button class="btn btn-danger btn-sm" onclick="prPayDel(\''+esc(empId)+'\',\''+esc(p.id)+'\')">🗑</button></td></tr>';}).join('')
+    +'</tbody></table></div>':'';
+  prModal('💵 Pay '+r.emp.name+' — '+prYmLabel(_prYm),
+    '<div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:12px;font-size:13px;"><div>To pay: <strong>'+prLE(r.net)+'</strong></div><div>Paid: <strong>'+prLE(r.paid)+'</strong></div><div>Left: <strong style="color:var(--amber);">'+prLE(r.remaining)+'</strong></div></div>'
+    +hist
+    +'<div class="form-row" style="grid-template-columns:1fr 1fr;">'
+    +'<div class="form-group"><label>Amount (LE) *</label><input type="number" id="pr-p-amount" min="0" value="'+(r.remaining>0?r.remaining:'')+'"></div>'
+    +'<div class="form-group"><label>Date *</label><input type="date" id="pr-p-date" value="'+today()+'"></div>'
+    +'<div class="form-group"><label>Paid by</label>'+prMethodSelect('pr-p-method',r.emp.method||'cash')+'</div>'
+    +'<div class="form-group"><label>Note</label><input type="text" id="pr-p-note" maxlength="120" placeholder="e.g. advance, final payment"></div>'
+    +'</div><button class="btn btn-full" style="background:var(--green);color:#fff;" onclick="prPaySave(\''+esc(empId)+'\')">💵 Record payment</button>');
+}
+function prPaySave(empId){
+  if(!prCanSave())return;
+  var amount=prNum(document.getElementById('pr-p-amount').value),date=document.getElementById('pr-p-date').value;
+  if(!(amount>0)){showToast('Enter the amount paid',true);return;}
+  if(!date){showToast('Enter the date',true);return;}
+  var r=prRows(_prYm).find(function(x){return x.emp.id===empId;});
+  if(r&&amount>r.remaining+0.001&&!confirm('This is more than what is left ('+prLE(r.remaining)+'). Record it anyway?'))return;
+  var l=prMonths(),en=prEntry(l,_prYm,empId);en.payments=en.payments||[];
+  en.payments.push({id:'pay_'+Date.now().toString(36),date:date,amount:amount,method:document.getElementById('pr-p-method').value,note:document.getElementById('pr-p-note').value.trim(),by:currentStaffName,at:new Date().toISOString()});
+  prSaveMonths(l,_prYm);prRender();prPay(empId);showToast('Payment recorded');
+}
+function prPayDel(empId,payId){
+  if(!prCanSave())return;
+  if(!confirm('Delete this payment?'))return;
+  var l=prMonths(),en=prEntry(l,_prYm,empId);en.payments=(en.payments||[]).filter(function(p){return p.id!==payId;});
+  prSaveMonths(l,_prYm);prRender();prPay(empId);showToast('Payment deleted');
+}
+// ── printing ──
+function prPrintDoc(title,body){
+  var w=window.open('','_blank');if(!w){showToast('Allow pop-ups to print',true);return;}
+  w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>'+_escH(title)+'</title><style>body{font-family:Arial,sans-serif;margin:32px;color:#111}h1{font-size:20px;margin:0}h2{font-size:15px;color:#555;margin:4px 0 18px;font-weight:normal}table{width:100%;border-collapse:collapse;margin:10px 0}td,th{border-bottom:1px solid #ddd;padding:7px 6px;text-align:left;font-size:13px}td.n,th.n{text-align:right}.tot td{font-weight:bold;border-top:2px solid #111}.sig{margin-top:50px;display:flex;justify-content:space-between;font-size:13px}.sig div{border-top:1px solid #111;width:40%;padding-top:6px}.muted{color:#777;font-size:12px}</style></head><body>'+body+'<script>window.onload=function(){window.print();}<\/script></body></html>');
+  w.document.close();
+}
+function prSlip(empId){
+  var esc=_escH,r=prRows(_prYm).find(function(x){return x.emp.id===empId;});if(!r)return;var en=r.entry||{};
+  var pays=r.payments.map(function(p){return '<tr><td>'+formatDate(p.date)+'</td><td>'+esc(PR_METHODS[p.method]||p.method||'')+(p.note?' · '+esc(p.note):'')+'</td><td class="n">'+prLE(p.amount)+'</td></tr>';}).join('');
+  prPrintDoc('Payslip '+r.emp.name+' '+_prYm,'<h1>SpaceCo Workspace — Payslip</h1><h2>'+esc(r.emp.name)+(r.emp.role?' · '+esc(r.emp.role):'')+' · '+prYmLabel(_prYm)+'</h2>'
+    +'<table><tr><td>Monthly salary</td><td class="n">'+prLE(r.base)+'</td></tr>'
+    +(r.bonus?'<tr><td>Bonus'+(en.bonusNote?' — '+esc(en.bonusNote):'')+'</td><td class="n">+ '+prLE(r.bonus)+'</td></tr>':'')
+    +(r.deduct?'<tr><td>Deduction'+(en.deductNote?' — '+esc(en.deductNote):'')+'</td><td class="n">− '+prLE(r.deduct)+'</td></tr>':'')
+    +'<tr class="tot"><td>Total for the month</td><td class="n">'+prLE(r.net)+'</td></tr></table>'
+    +'<table><tr><th>Paid on</th><th>How</th><th class="n">Amount</th></tr>'+(pays||'<tr><td colspan="3" class="muted">No payments yet</td></tr>')
+    +'<tr class="tot"><td colspan="2">Paid</td><td class="n">'+prLE(r.paid)+'</td></tr><tr><td colspan="2">Left to pay</td><td class="n">'+prLE(r.remaining)+'</td></tr></table>'
+    +'<div class="sig"><div>Received by: '+esc(r.emp.name)+'</div><div>For SpaceCo</div></div><p class="muted">Printed '+formatDate(today())+'</p>');
+}
+function prPrintMonth(){
+  var esc=_escH,rows=prRows(_prYm),t={b:0,bo:0,d:0,n:0,p:0,r:0};
+  var trs=rows.map(function(r){t.b+=r.base;t.bo+=r.bonus;t.d+=r.deduct;t.n+=r.net;t.p+=r.paid;t.r+=r.remaining;
+    return '<tr><td>'+esc(r.emp.name)+'</td><td class="n">'+prLE(r.base)+'</td><td class="n">'+prLE(r.bonus)+'</td><td class="n">'+prLE(r.deduct)+'</td><td class="n">'+prLE(r.net)+'</td><td class="n">'+prLE(r.paid)+'</td><td class="n">'+prLE(r.remaining)+'</td></tr>';}).join('');
+  prPrintDoc('Payroll '+_prYm,'<h1>SpaceCo Workspace — Payroll</h1><h2>'+prYmLabel(_prYm)+'</h2><table><tr><th>Person</th><th class="n">Salary</th><th class="n">Bonus</th><th class="n">Deduction</th><th class="n">To pay</th><th class="n">Paid</th><th class="n">Left</th></tr>'+trs
+    +'<tr class="tot"><td>Total</td><td class="n">'+prLE(t.b)+'</td><td class="n">'+prLE(t.bo)+'</td><td class="n">'+prLE(t.d)+'</td><td class="n">'+prLE(t.n)+'</td><td class="n">'+prLE(t.p)+'</td><td class="n">'+prLE(t.r)+'</td></tr></table><p class="muted">Confidential · printed '+formatDate(today())+'</p>');
+}
+// ── Monthly Report: payroll counts as Salaries for the month worked ──
+var _prPrevMb=mbCompute;
+mbCompute=function(ym,upto){
+  var R=_prPrevMb.apply(this,arguments);
+  try{if(R&&!R._prDone){R._prDone=true;var t=isAdmin?prMonthTotal(ym):0;R.payroll=t;
+    if(t){R.exp.total+=t;R.exp.byCat.Salaries=(R.exp.byCat.Salaries||0)+t;R.profit=R.rev.total-R.exp.total;R.margin=R.rev.total?R.profit/R.rev.total*100:null;}}}catch(e){console.warn(e);}
+  return R;
+};
+// salaries are recorded on the Payroll page only, never as a normal expense
+VAULT_NORMAL_CATS=VAULT_NORMAL_CATS.filter(function(c){return c!=='Salaries';});
+// settlement expense categories: no salaries there
+var _prPrevSeCats=seCats;
+seCats=function(){return _prPrevSeCats().filter(function(c){return c!=='Salaries';});};
+var _prPrevShowPage=showPage;
+showPage=function(id,btn){var r=_prPrevShowPage.apply(this,arguments);if(id==='payroll'){prRender().catch(function(e){console.warn(e);document.getElementById('pr-root').innerHTML='<div class="alert alert-danger">This page could not be built: '+_escH(e.message)+'</div>';});}return r;};
+
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
 function acTempPassword(){
@@ -17381,6 +17647,12 @@ logoutAdmin=function(){closeModal('admin-panel-modal');};
   </div>
 </div>
 
+<div class="modal-overlay" id="pr-modal">
+  <div class="modal" style="width:560px;max-width:96vw;">
+    <div class="modal-header"><div class="modal-title" id="pr-modal-title">Payroll</div><button class="close-btn" onclick="closeModal('pr-modal')">✕</button></div>
+    <div id="pr-modal-body"></div>
+  </div>
+</div>
 <div class="modal-overlay" id="add-expense-modal">
   <div class="modal" style="width:480px;">
     <div class="modal-header"><div class="modal-title">💸 Add Expense</div><button class="close-btn" onclick="closeModal(&#39;add-expense-modal&#39;)">✕</button></div>
@@ -17398,7 +17670,7 @@ logoutAdmin=function(){closeModal('admin-panel-modal');};
       <div class="form-group"><label>Category</label>
         <select id="exp-cat">
           <option>Rent</option><option>Utilities</option><option>Supplies</option>
-          <option>Maintenance</option><option>Salaries</option><option>Marketing</option>
+          <option>Maintenance</option><option>Marketing</option>
           <option>Food &amp; Drinks Stock</option><option>Other</option>
         </select>
       </div>
