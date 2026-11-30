@@ -17352,6 +17352,70 @@ function renderTopOverall(){
 var _toPrevRender=renderTopClients;
 renderTopClients=function(){var r;try{r=_toPrevRender.apply(this,arguments);}finally{try{renderTopOverall();}catch(e){console.warn(e);}}return r;};
 
+
+// ============================================================
+// PAYROLL IN EVERY PROFIT NUMBER (owner/admin screens only; staff never have the data).
+// Profit (Dashboard month net, Reports, Vault net profit): salaries count for the month
+// worked; a date range covering part of a month gets that share of the month's payroll.
+// Vault balance: salaries leave the balance only when paid (each payment on its date).
+// ============================================================
+function prDaysIn(ym){return new Date(+ym.slice(0,4),+ym.slice(5,7),0).getDate();}
+function prAccrued(from,to){
+  if(!isAdmin||!from||!to||to<from)return 0;
+  var tot=0,ym=from.slice(0,7),end=to.slice(0,7),guard=0;
+  while(ym<=end&&guard++<600){
+    var n=prDaysIn(ym),a=ym+'-01',b=ym+'-'+String(n).padStart(2,'0');
+    var lo=from>a?from:a,hi=to<b?to:b;
+    if(lo<=hi){var days=+hi.slice(8)-+lo.slice(8)+1,t=prMonthTotal(ym);if(t)tot+=t*days/n;}
+    ym=prYmAdd(ym,1);
+  }
+  return Math.round(tot*100)/100;
+}
+function prPaidBetween(from,to){
+  if(!isAdmin)return 0;var t=0;
+  prMonths().forEach(function(en){(en.payments||[]).forEach(function(p){if(p.date>=from&&p.date<=to)t+=prNum(p.amount);});});
+  return Math.round(t*100)/100;
+}
+// Dashboard: "This Month (Net)"
+var _prPrevDash=refreshDashboard;
+refreshDashboard=function(){
+  // take salaries off only a number the dashboard has just written (never twice)
+  var el=document.getElementById('dash-month-rev'),prevTxt=el?el.textContent:'',prevTitle=el?el.title:'';
+  if(el)el.textContent='';
+  var r=_prPrevDash.apply(this,arguments);
+  try{if(el){if(el.textContent===''){el.textContent=prevTxt;el.title=prevTitle;}
+    else if(isAdmin){var ms=today().slice(0,7),pay=prMonthTotal(ms);
+      if(pay){var base=parseFloat(String(el.textContent).replace(/[^\d.-]/g,''))||0,net=Math.round((base-pay)*100)/100;
+        el.textContent=net+' LE';el.title=(el.title||'')+' − Salaries: '+pay+' LE';el.style.color=net>=0?'var(--green)':'var(--red)';}}}}catch(e){console.warn(e);}
+  return r;
+};
+// Reports page
+var _prPrevRp=rpMetrics;
+rpMetrics=function(from,to){
+  var m=_prPrevRp.apply(this,arguments);
+  try{var pay=prAccrued(from,to);m.payroll=pay;if(pay){m.expenses+=pay;m.net=m.revenue-m.expenses;}}catch(e){console.warn(e);}
+  return m;
+};
+// Vault: net profit counts salaries for the month worked; the balance only what was paid
+var _prPrevVaultSummary=vaultSummary;
+vaultSummary=function(from,to){
+  var r=_prPrevVaultSummary.apply(this,arguments);
+  try{
+    var acc=prAccrued(from,to);r.payrollAccrued=acc;r.payrollPaid=prPaidBetween(from,to);
+    if(acc){r.normal+=acc;r.normalByCat.Salaries=(r.normalByCat.Salaries||0)+acc;r.net=r.revenue-r.normal;
+      r.normalList=r.normalList.concat([{date:to,desc:'Salaries (Payroll) for this period',category:'Salaries',amount:acc,paidFrom:'',note:'from the Payroll page'}]);}
+  }catch(e){console.warn(e);}
+  return r;
+};
+var _prPrevVaultBalance=vaultBalance;
+vaultBalance=function(asOf){
+  var b=_prPrevVaultBalance.apply(this,arguments);
+  try{if(b&&b.started&&isAdmin){var cfg=vaultCfg(),s=vaultSummary(cfg.effective,b.asOf);
+    var cash=b.normal-(s.payrollAccrued||0)+(s.payrollPaid||0);
+    b.normal=Math.round(cash*100)/100;b.balance=b.opening+b.revenue-b.normal-b.investments;}}catch(e){console.warn(e);}
+  return b;
+};
+
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
 function acTempPassword(){
