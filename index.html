@@ -17421,6 +17421,78 @@ vaultBalance=function(asOf){
   return b;
 };
 
+
+// ============================================================
+// RESERVATIONS: clear No-show / Arrived on the timeline and in the lists.
+// The server's grace check writes 'no-show' (dash) and check-in from the desk can write
+// 'arrived'; the screens only knew 'no_show' / 'checked_in', so such bookings showed as a
+// grey "Upcoming" with only Delete. Now every status is recognised, the timeline block has
+// ✔ Arrived and 🚫 No-show once its start time has passed, and a mistake can be undone.
+// ============================================================
+function resSt(r){var s=(r&&r.status)||'upcoming';if(s==='no-show')return 'no_show';if(s==='arrived')return 'checked_in';return s;}
+function resStarted(r){return Date.now()>=new Date(r.date+'T'+r.from+':00').getTime();}
+var _nsPrevMark=markReservationNoShow;
+markReservationNoShow=function(id){
+  var r=reservations.find(function(x){return x.id===id;});if(!r)return;
+  if(resSt(r)==='no_show'){showToast(r.client+' is already marked as no-show');return;}
+  if(r.status==='no-show')r.status='upcoming';
+  return _nsPrevMark.apply(this,arguments);
+};
+function undoReservationStatus(id){
+  var r=reservations.find(function(x){return x.id===id;});if(!r)return;
+  var was=resSt(r);
+  document.getElementById('confirm-modal-msg').textContent='Set '+r.client+'\'s booking back to "Upcoming"? ('+(was==='no_show'?'it is marked as No-show':'it is marked as Arrived')+')';
+  document.getElementById('confirm-delete-btn').onclick=function(){
+    r.status='upcoming';
+    // stop the automatic grace check from flipping it straight back
+    delete r.no_show_grace_deadline;delete r.autoNoShow;
+    if(was==='no_show'){var p=(clientProfiles||[]).find(function(x){return normalizeStr(x.name)===normalizeStr(r.client);});if(p&&p.noShows>0){p.noShows--;saveData('clientProfiles',clientProfiles);}}
+    saveData('reservations',reservations);
+    try{auditLog('reservation_status_undone','Set '+r.client+'\'s booking ('+r.room+', '+r.date+' '+r.from+') back to Upcoming (was '+(was==='no_show'?'No-show':'Arrived')+')');}catch(e){}
+    closeModal('confirm-modal');renderReservations();showToast(r.client+' set back to Upcoming');
+  };
+  openModal('confirm-modal');
+}
+function nsBtn(fn,id,label,title,bg){return '<button onclick="event.stopPropagation();'+fn+'(\''+id+'\')" title="'+title+'" style="background:'+(bg||'rgba(0,0,0,0.3)')+';border:none;color:white;border-radius:10px;height:16px;padding:0 5px;font-size:9px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;white-space:nowrap;">'+label+'</button>';}
+function nsDecorate(){
+  var board=document.getElementById('reservations-board');if(!board)return;
+  var byId={};(reservations||[]).forEach(function(r){byId[r.id]=r;});
+  // timeline blocks
+  board.querySelectorAll('.rv-block[data-resid]').forEach(function(b){
+    var r=byId[b.getAttribute('data-resid')];if(!r)return;var st=resSt(r);
+    var bar=b.querySelector('div[style*="position:absolute;right:4px"]');
+    if(st==='no_show'){
+      b.style.background='repeating-linear-gradient(45deg,#8b8fa3,#8b8fa3 6px,#a0a4b8 6px,#a0a4b8 12px)';b.style.opacity='0.85';
+      b.title='No-show — '+r.client;
+      var name=b.querySelector('div[style*="font-weight:700"]');if(name&&name.textContent.indexOf('✖')!==0)name.textContent='✖ No-show · '+r.client;
+      if(bar&&!bar.querySelector('.ns-undo'))bar.insertAdjacentHTML('afterbegin',nsBtn('undoReservationStatus',r.id,'↩','Undo — set back to Upcoming').replace('<button','<button class="ns-undo"'));
+    }else if(st==='checked_in'){
+      var nm=b.querySelector('div[style*="font-weight:700"]');if(nm&&nm.textContent.indexOf('✔')!==0)nm.textContent='✔ '+r.client;
+      if(bar&&!bar.querySelector('.ns-undo'))bar.insertAdjacentHTML('afterbegin',nsBtn('undoReservationStatus',r.id,'↩','Undo — set back to Upcoming').replace('<button','<button class="ns-undo"'));
+    }else if(st==='upcoming'&&resStarted(r)&&bar&&!bar.querySelector('.ns-mark')){
+      var has=!!bar.querySelector('button[onclick^="checkInReservation"]');
+      bar.insertAdjacentHTML('afterbegin',(has?'':nsBtn('checkInReservation',r.id,'✔','They came — check in','rgba(46,201,126,0.9)'))
+        +nsBtn('markReservationNoShow',r.id,'🚫 No-show','They did not come — mark as No-show','rgba(224,85,85,0.95)').replace('<button','<button class="ns-mark"'));
+    }
+  });
+  // list rows (day list and search results)
+  document.querySelectorAll('#page-reservations tr').forEach(function(tr){
+    var ed=tr.querySelector('button[onclick^="openEditReservation("]');if(!ed)return;
+    var id=(String(ed.getAttribute('onclick')).match(/openEditReservation\('([^']+)'/)||[])[1],r=byId[id];if(!r)return;
+    var raw=r.status||'upcoming',st=resSt(r),cell=ed.parentElement;
+    var badge=[].slice.call(tr.querySelectorAll('td .badge')).find(function(x){return /Upcoming|Arrived|Checked In|No-show|Grace/.test(x.textContent);});
+    if(raw==='no-show'&&badge)badge.outerHTML='<span class="badge badge-red">✖ No-show</span>';
+    if(raw==='arrived'&&badge)badge.outerHTML='<span class="badge badge-green">✔ Arrived</span>';
+    if((st==='no_show'||st==='checked_in')&&!cell.querySelector('.ns-undo'))ed.insertAdjacentHTML('beforebegin','<button class="btn btn-outline btn-sm ns-undo" style="margin-right:4px;" onclick="undoReservationStatus(\''+id+'\')" title="Undo — set back to Upcoming">↩ Undo</button>');
+    var nsb=cell.querySelector('button[onclick^="markReservationNoShow("]');
+    if(nsb&&nsb.textContent.trim()==='🚫'){nsb.textContent='🚫 No-show';nsb.title='They did not come — mark as No-show';}
+  });
+}
+var _nsPrevRender=renderReservations;
+renderReservations=function(){var r=_nsPrevRender.apply(this,arguments);try{nsDecorate();}catch(e){console.warn(e);}return r;};
+var _nsPrevSearch=typeof renderResSearch==='function'?renderResSearch:null;
+if(_nsPrevSearch)renderResSearch=function(){var r=_nsPrevSearch.apply(this,arguments);try{nsDecorate();}catch(e){console.warn(e);}return r;};
+
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
 function acTempPassword(){
