@@ -17617,6 +17617,25 @@ renderAcademy=function(key){
   return r;
 };
 
+
+// Starting an academy day: the academy's OWN reservation in that room is not a clash
+// (matched by academyKey, or by name ignoring "Ms."/dots/spaces/case).
+var _rvxSkipAc=null;
+function rvxNormName(x){return String(x||'').toLowerCase().replace(/\b(ms|mrs|mr|dr|miss|eng)\b\.?/g,'').replace(/[^a-z0-9\u0600-\u06ff]/g,'');}
+function rvxIsOwnBooking(r,key){var a=academies[key];if(!a)return false;if(r.academyKey&&r.academyKey===key)return true;var n=rvxNormName(a.name);return !!n&&rvxNormName(r.client)===n;}
+var _rvxPrevNear2=rvxBookingsNear;
+rvxBookingsNear=function(roomKey,tin){
+  if(!_rvxSkipAc)return _rvxPrevNear2.apply(this,arguments);
+  var saved=reservations;
+  try{reservations=(saved||[]).filter(function(r){return !rvxIsOwnBooking(r,_rvxSkipAc);});return _rvxPrevNear2.apply(this,arguments);}
+  finally{reservations=saved;}
+};
+var _rvxPrevAdStart=adStart;
+adStart=function(){
+  _rvxSkipAc=(document.getElementById('ad-academy')||{}).value||null;
+  try{return _rvxPrevAdStart.apply(this,arguments);}finally{_rvxSkipAc=null;}
+};
+
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
 function acTempPassword(){
