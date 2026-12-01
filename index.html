@@ -17636,6 +17636,87 @@ adStart=function(){
   try{return _rvxPrevAdStart.apply(this,arguments);}finally{_rvxSkipAc=null;}
 };
 
+
+// ============================================================
+// WELCOME PACKAGE IS REQUIRED for a new client before check-in.
+// New client = phone never seen in the Client Log (last 10 digits), or no phone and a name
+// that is not a known client. kv 'welcomeSent' = [{id:last10, at, by, name}] remembers who got it.
+// Owner/admin can skip once (recorded in the Activity Log); staff cannot.
+// ============================================================
+MG_LISTS.push('welcomeSent');
+var _wsSkip={};
+function wsDigits(v){var d=String(v||'').replace(/\D/g,'');return d.slice(-10);}
+function wsSent(d){return !!d&&(loadData('welcomeSent',[])||[]).some(function(x){return x.id===d;});}
+function wsState(){
+  var phone=wsDigits((document.getElementById('ci-phone')||{}).value),name=((document.getElementById('ci-name')||{}).value||'').trim();
+  if(name.indexOf('🧪')===0)return {need:false};   // trial clients
+  if(phone.length>=8){
+    var visited=(clients||[]).some(function(c){return wsDigits(c.phone)===phone;});
+    if(visited)return {need:false};
+    return {need:true,phone:phone,sent:wsSent(phone)||!!_wsSkip[phone]};
+  }
+  if(!name)return {need:false};
+  var n=normalizeStr(name),known=(clientProfiles||[]).some(function(p){return normalizeStr(p.name)===n;})||(clients||[]).some(function(c){return normalizeStr(c.name)===n;});
+  if(known)return {need:false};
+  return {need:true,noPhone:true,sent:!!_wsSkip['name:'+n]};
+}
+function wsRender(){
+  var b=document.getElementById('ci-whatsapp-banner');if(!b)return;
+  var st=wsState();
+  if(!st.need){b.style.display='none';return;}
+  b.style.display='flex';
+  var txt=b.querySelector('span'),btn=b.querySelector('button[onclick="sendWelcomeWhatsapp()"]');
+  var skip=b.querySelector('.ws-skip');
+  if(!skip){b.insertAdjacentHTML('beforeend','<button type="button" class="btn btn-sm ws-skip admin-only" style="white-space:nowrap;background:none;border:none;color:var(--text3);font-size:11px;text-decoration:underline;" onclick="wsSkipNow()">Skip (owner)</button>');skip=b.querySelector('.ws-skip');}
+  skip.style.display=(isAdmin&&!st.sent)?'':'none';
+  if(st.sent){
+    b.style.background='rgba(16,185,129,0.12)';b.style.borderColor='rgba(16,185,129,0.4)';
+    txt.innerHTML='✓ <b>Welcome package sent</b> — you can check in';btn.textContent='Send again';
+  }else if(st.noPhone){
+    b.style.background='rgba(224,85,85,0.08)';b.style.borderColor='rgba(224,85,85,0.4)';
+    txt.innerHTML='📱 <b>New client</b> — enter their phone number: the welcome package must be sent before check-in';btn.style.display='none';return;
+  }else{
+    b.style.background='rgba(245,166,35,0.12)';b.style.borderColor='rgba(245,166,35,0.45)';
+    txt.innerHTML='📱 <b>New client</b> — send the welcome package before check-in (required)';btn.textContent='Send Welcome Package';
+  }
+  btn.style.display='';
+}
+checkNewClientWhatsapp=function(){wsRender();};
+(function(){var n=document.getElementById('ci-name');if(n)n.addEventListener('input',function(){setTimeout(wsRender,0);});})();
+var _wsPrevSend=sendWelcomeWhatsapp;
+sendWelcomeWhatsapp=function(){
+  var d=wsDigits((document.getElementById('ci-phone')||{}).value);
+  var r=_wsPrevSend.apply(this,arguments);
+  if(d.length>=8){
+    var l=(loadData('welcomeSent',[])||[]).slice();
+    if(!l.some(function(x){return x.id===d;})){l.push({id:d,at:new Date().toISOString(),by:currentStaffName,name:((document.getElementById('ci-name')||{}).value||'').trim()});saveData('welcomeSent',l);}
+  }
+  wsRender();
+  return r;
+};
+function wsSkipNow(){
+  if(!isAdmin)return;
+  var st=wsState();if(!st.need)return;
+  var name=((document.getElementById('ci-name')||{}).value||'').trim();
+  if(!confirm('Check in '+(name||'this client')+' without sending the welcome package?'))return;
+  var k=st.phone||('name:'+normalizeStr(name));_wsSkip[k]=1;
+  try{auditLog('welcome_skipped','Checked in '+(name||'a new client')+(st.phone?' ('+st.phone+')':'')+' without the welcome package (skipped by owner/admin)');}catch(e){}
+  wsRender();
+}
+var _wsPrevCheckIn=checkInGuest;
+checkInGuest=function(){
+  var st=wsState();
+  if(st.need&&!st.sent){
+    var b=document.getElementById('ci-whatsapp-banner');
+    if(b){b.scrollIntoView({behavior:'smooth',block:'center'});b.animate&&b.animate([{transform:'scale(1)'},{transform:'scale(1.03)'},{transform:'scale(1)'}],{duration:400,iterations:2});}
+    showToast(st.noPhone?'New client: enter the phone number and send the welcome package first':'New client: send the welcome package first, then check in',true);
+    return;
+  }
+  var r=_wsPrevCheckIn.apply(this,arguments);
+  setTimeout(wsRender,0);
+  return r;
+};
+
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
 function acTempPassword(){
