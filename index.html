@@ -17493,6 +17493,130 @@ renderReservations=function(){var r=_nsPrevRender.apply(this,arguments);try{nsDe
 var _nsPrevSearch=typeof renderResSearch==='function'?renderResSearch:null;
 if(_nsPrevSearch)renderResSearch=function(){var r=_nsPrevSearch.apply(this,arguments);try{nsDecorate();}catch(e){console.warn(e);}return r;};
 
+
+// ============================================================
+// ACADEMY DAY — two ways, both from the 🎓 window (Check-in page and the academy page):
+//   ▶ Arriving now: enter the arrival time now; when they leave press 🏁 They left and
+//     enter the leaving time → hours calculated and recorded (the existing live day).
+//   ✓ Already finished: enter the date, arrival and leaving time together → recorded at once.
+// ============================================================
+var _adMode='live';
+function adModeUi(){
+  var m=document.getElementById('ad-start-modal');if(!m)return;
+  if(!document.getElementById('ad-mode')){
+    var hdr=m.querySelector('.modal-header');
+    hdr.insertAdjacentHTML('afterend','<div id="ad-mode" style="display:flex;gap:6px;margin-bottom:12px;">'
+      +'<button type="button" class="btn btn-sm" data-m="live" onclick="adSetMode(\'live\')" style="flex:1;">▶ Arriving now</button>'
+      +'<button type="button" class="btn btn-sm" data-m="done" onclick="adSetMode(\'done\')" style="flex:1;">✓ Already finished</button></div>'
+      +'<div id="ad-mode-help" style="font-size:12px;color:var(--text3);margin-bottom:12px;"></div>');
+    var intro=m.querySelector('.modal-header').nextElementSibling.nextElementSibling.nextElementSibling;
+    if(intro&&!intro.id&&/shows as inside/.test(intro.textContent))intro.style.display='none';
+    var tin=document.getElementById('ad-tin'),row=tin.closest('.form-row');
+    row.insertAdjacentHTML('afterend','<div class="form-row" id="ad-done-row" style="grid-template-columns:1fr 1fr;">'
+      +'<div class="form-group"><label>Date *</label><input type="date" id="ad-date"></div>'
+      +'<div class="form-group"><label>Left at *</label><input type="time" id="ad-tout"></div></div>'
+      +'<div id="ad-done-calc" style="font-size:13px;margin:-4px 0 12px;"></div>');
+    tin.previousElementSibling.textContent='Arrived at';
+    ['ad-tin','ad-tout','ad-date'].forEach(function(id){var e=document.getElementById(id);e.addEventListener('input',adDoneCalc);e.addEventListener('change',adDoneCalc);});
+    document.getElementById('ad-academy').addEventListener('change',adDoneCalc);
+  }
+  [].forEach.call(m.querySelectorAll('#ad-mode button'),function(b){var on=b.getAttribute('data-m')===_adMode;b.className='btn btn-sm '+(on?'btn-primary':'btn-outline');});
+  var done=_adMode==='done';
+  document.getElementById('ad-done-row').style.display=done?'':'none';
+  document.getElementById('ad-done-calc').style.display=done?'':'none';
+  document.getElementById('ad-mode-help').innerHTML=done
+    ?'They already came and left: enter the date, the arrival and the leaving time. The hours are calculated and recorded in the academy right away.'
+    :'They are arriving now: they show as <b>inside</b> with a ☕ Tab. When they leave, press <b>🏁 They left</b> on their card (Inside now, or the academy page) and enter the leaving time — the hours are calculated then.';
+  var btn=m.querySelector('button[onclick="adStart()"]');if(btn)btn.textContent=done?'✓ Save session':'🎓 Start day — they are inside';
+  adDoneCalc();
+}
+function adSetMode(m){_adMode=m;adModeUi();}
+function adDoneCalc(){
+  var el=document.getElementById('ad-done-calc');if(!el||_adMode!=='done')return;
+  var a=academies[document.getElementById('ad-academy').value];if(!a){el.innerHTML='';return;}
+  var tin=document.getElementById('ad-tin').value,tout=document.getElementById('ad-tout').value,hrs=calcHours(tin,tout),daily=acIsDaily(a);
+  if(!daily&&(!tin||!tout)){el.innerHTML='<span style="color:var(--text3);">Enter both times to see the hours.</span>';return;}
+  if(!daily&&hrs<=0){el.innerHTML='<span style="color:var(--red);">The leaving time must be after the arrival time.</span>';return;}
+  var rem=adRemaining(a),take=daily?1:hrs,after=rem-take;
+  el.innerHTML='Will record: <strong>'+(daily?'1 day':hrs.toFixed(2)+' hours')+'</strong>'+(daily?'':' ('+fmt12(tin)+' – '+fmt12(tout)+')')+' · left after: <strong style="color:'+(after<0?'var(--red)':'inherit')+';">'+acFmtUnits(a,Math.max(0,after))+' '+acUnitWord(a,Math.max(0,after))+'</strong>'+(after<0?' (more than the package has left)':'');
+}
+var _adx2OpenStart=adOpenStart;
+adOpenStart=function(preKey,mode){
+  _adMode=(mode==='done')?'done':'live';
+  var r=_adx2OpenStart.apply(this,[]);
+  var m=document.getElementById('ad-start-modal');if(!m)return r;
+  adModeUi();
+  if(preKey&&academies[preKey]){document.getElementById('ad-academy').value=preKey;try{adStartNote();}catch(e){}}
+  document.getElementById('ad-date').value=today();document.getElementById('ad-date').max=today();
+  document.getElementById('ad-tout').value='';
+  if(_adMode==='done')document.getElementById('ad-tin').value='';
+  adDoneCalc();
+  return r;
+};
+var _adx2Start=adStart;
+(function(){var b=document.getElementById('ad-start-btn');if(b)b.onclick=function(){adOpenStart();};})();
+adStart=function(){if(_adMode==='done')return adSaveFinished();var r=_adx2Start.apply(this,arguments);try{var k=document.getElementById('ad-academy').value;renderAcademy(k);}catch(e){}return r;};
+function adSaveFinished(){
+  var k=document.getElementById('ad-academy').value,a=academies[k];
+  if(!a){showToast('Please choose an academy',true);return;}
+  var date=document.getElementById('ad-date').value,tin=document.getElementById('ad-tin').value,tout=document.getElementById('ad-tout').value;
+  var daily=acIsDaily(a),hrs=calcHours(tin,tout);
+  if(!date){showToast('Please enter the date',true);return;}
+  if(date>today()){showToast('The date cannot be in the future — use ▶ Arriving now',true);return;}
+  if(!tin||!tout){showToast('Please enter the arrival and the leaving time',true);return;}
+  if(!daily&&hrs<=0){showToast('The leaving time must be after the arrival time',true);return;}
+  if(loadData('activeSessions',[]).some(function(x){return x.academyDay&&x.academyDay.key===k;})&&date===today()&&!confirm(a.name+' is shown as inside right now (a live day is running).\n\nSave this separate finished session anyway?'))return;
+  a.sessions=a.sessions||[];
+  var dup=a.sessions.some(function(x){return x.date===date&&x.timeIn===tin;});
+  if(dup&&!confirm(a.name+' already has a session on '+formatDate(date)+' starting '+fmt12(tin)+'.\n\nSave another one anyway?'))return;
+  var rk=document.getElementById('ad-room').value,room=ROOM_VISIT_ROOMS.find(function(r){return r.key===rk;})||{name:''};
+  var people=parseInt(document.getElementById('ad-people').value,10)||1;
+  var instr=document.getElementById('ad-instructor').value.trim();
+  var rem=adRemaining(a);
+  a.sessions.push({date:date,instructor:instr,timeIn:tin,timeOut:tout,duration:daily?1:hrs.toFixed(2),type:'Academy day',
+    notes:(people>1?people+' people · ':'')+room.name+' · entered as finished',fromCheckin:true});
+  a.sessions.sort(function(x,y){return (x.date+(x.timeIn||''))<(y.date+(y.timeIn||''))?-1:1;});
+  saveData('academies',academies);
+  closeModal('ad-start-modal');
+  try{renderAcademy(k);}catch(e){}
+  try{refreshDashboard();}catch(e){}
+  auditLog('academy_day_finished',a.name+' session saved: '+formatDate(date)+' '+fmt12(tin)+'–'+fmt12(tout)+' ('+(daily?'1 day':hrs.toFixed(2)+' h')+')'+(room.name?' in '+room.name:''),{academyKey:k});
+  var after=rem-(daily?1:hrs);
+  showToast(a.name+': '+(daily?'1 day':hrs.toFixed(2)+' h')+' recorded'+(after<0?' — package is now over its limit!':''),after<0);
+}
+// End window: "Left at"
+var _adx2OpenEnd=adOpenEnd;
+adOpenEnd=function(){var r=_adx2OpenEnd.apply(this,arguments);try{var l=document.getElementById('ade-tout');if(l&&l.previousElementSibling)l.previousElementSibling.textContent='Left at *';}catch(e){}return r;};
+var _adx2End=adEnd;
+adEnd=function(){var k=null;try{var s=loadData('activeSessions',[]).find(function(x){return x.id===_adEndSid;});k=s&&s.academyDay&&s.academyDay.key;}catch(e){}var r=_adx2End.apply(this,arguments);try{if(k)renderAcademy(k);}catch(e){}return r;};
+// Inside-now card: a clear "They left" button
+var _adx2RenderActive=renderActiveSessions;
+renderActiveSessions=function(){
+  var r=_adx2RenderActive.apply(this,arguments);
+  try{document.querySelectorAll('#active-sessions-list button[onclick^="adOpenEnd("]').forEach(function(b){b.textContent='🏁 They left — End day';b.className='btn btn-sm';b.style.background='var(--green)';b.style.color='#fff';b.style.marginLeft='8px';});}catch(e){}
+  return r;
+};
+// Academy page: arrived / inside now / they left
+var _adx2RenderAcademy=renderAcademy;
+renderAcademy=function(key){
+  var r=_adx2RenderAcademy.apply(this,arguments);
+  try{
+    var el=document.getElementById('academy-content-'+key);if(!el)return r;
+    var old=el.querySelector('.ad-live-bar');if(old)old.remove();
+    var s=loadData('activeSessions',[]).find(function(x){return x.academyDay&&x.academyDay.key===key;});
+    var html=s
+      ?'<div class="ad-live-bar" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:var(--radius-sm);padding:10px 14px;margin-bottom:14px;">'
+        +'<div style="font-size:13px;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:6px;"></span><strong>Inside now</strong> · '+adEsc(s.room)+' · arrived '+fmt12(s.timeIn)+(s.guests>1?' · '+s.guests+' people':'')+'</div>'
+        +'<button class="btn btn-sm" style="background:var(--green);color:#fff;" onclick="adOpenEnd('+s.id+')">🏁 They left — End day</button></div>'
+      :'<div class="ad-live-bar" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:var(--bg3);border-radius:var(--radius-sm);padding:10px 14px;margin-bottom:14px;">'
+        +'<div style="font-size:13px;color:var(--text2);">🎓 Record a day: when they arrive, or after they finished</div>'
+        +'<div style="display:flex;gap:8px;"><button class="btn btn-primary btn-sm" onclick="adOpenStart(\''+key+'\',\'live\')">▶ They arrived</button>'
+        +'<button class="btn btn-outline btn-sm" onclick="adOpenStart(\''+key+'\',\'done\')">✓ Enter in &amp; out</button></div></div>';
+    var hd=el.querySelector('.page-header');if(hd)hd.insertAdjacentHTML('afterend',html);
+  }catch(e){console.warn(e);}
+  return r;
+};
+
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
 function acTempPassword(){
