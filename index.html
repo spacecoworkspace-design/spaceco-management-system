@@ -17070,6 +17070,9 @@ function prRows(ym){
   return rows.sort(function(a,b){return String(a.emp.name).localeCompare(String(b.emp.name));});
 }
 function prMonthTotal(ym){return prRows(ym).reduce(function(a,r){return a+r.net;},0);}
+// What the accounts count for a month: a finished month = its full payroll; the running
+// month = only what has actually been paid for it so far; a future month = nothing.
+function prBooked(ym){var cur=prYmNow();if(ym<cur)return prMonthTotal(ym);if(ym===cur)return prRows(ym).reduce(function(a,r){return a+r.paid;},0);return 0;}
 function prWorkInfo(name,ym){
   var days={};
   (loadData('shiftPayments',[])||[]).forEach(function(x){if(x&&x.cashier===name&&String(x.date||'').slice(0,7)===ym)days[x.date]=1;});
@@ -17262,7 +17265,9 @@ function prPrintMonth(){
 var _prPrevMb=mbCompute;
 mbCompute=function(ym,upto){
   var R=_prPrevMb.apply(this,arguments);
-  try{if(R&&!R._prDone){R._prDone=true;var t=isAdmin?prMonthTotal(ym):0;R.payroll=t;
+  try{if(R&&!R._prDone){R._prDone=true;var t=isAdmin?prBooked(ym):0;
+    if(t&&upto&&ym<prYmNow()){var dn=prDaysIn(ym);if(upto<dn)t=Math.round(t*upto/dn*100)/100;}
+    R.payroll=t;
     if(t){R.exp.total+=t;R.exp.byCat.Salaries=(R.exp.byCat.Salaries||0)+t;R.profit=R.rev.total-R.exp.total;R.margin=R.rev.total?R.profit/R.rev.total*100:null;}}}catch(e){console.warn(e);}
   return R;
 };
@@ -17366,7 +17371,7 @@ function prAccrued(from,to){
   while(ym<=end&&guard++<600){
     var n=prDaysIn(ym),a=ym+'-01',b=ym+'-'+String(n).padStart(2,'0');
     var lo=from>a?from:a,hi=to<b?to:b;
-    if(lo<=hi){var days=+hi.slice(8)-+lo.slice(8)+1,t=prMonthTotal(ym);if(t)tot+=t*days/n;}
+    if(lo<=hi){var days=+hi.slice(8)-+lo.slice(8)+1,t=prBooked(ym);if(t)tot+=(ym===prYmNow()?t:t*days/n);}
     ym=prYmAdd(ym,1);
   }
   return Math.round(tot*100)/100;
@@ -17384,7 +17389,7 @@ refreshDashboard=function(){
   if(el)el.textContent='';
   var r=_prPrevDash.apply(this,arguments);
   try{if(el){if(el.textContent===''){el.textContent=prevTxt;el.title=prevTitle;}
-    else if(isAdmin){var ms=today().slice(0,7),pay=prMonthTotal(ms);
+    else if(isAdmin){var ms=today().slice(0,7),pay=prBooked(ms);
       if(pay){var base=parseFloat(String(el.textContent).replace(/[^\d.-]/g,''))||0,net=Math.round((base-pay)*100)/100;
         el.textContent=net+' LE';el.title=(el.title||'')+' − Salaries: '+pay+' LE';el.style.color=net>=0?'var(--green)':'var(--red)';}}}}catch(e){console.warn(e);}
   return r;
