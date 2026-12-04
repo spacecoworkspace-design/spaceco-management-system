@@ -14761,7 +14761,9 @@ function adStart(){
   if(!(people>=1)){showToast('People must be at least 1',true);return;}
   if(!tin){showToast('Please enter the start time',true);return;}
   var all=loadData('activeSessions',[]);
-  if(all.some(function(x){return x.academyDay&&x.academyDay.key===k;})){showToast(a.name+' already has a day running — end it first',true);return;}
+  var _adRun=all.filter(function(x){return x.academyDay&&x.academyDay.key===k;});
+  if(_adRun.some(function(x){return x.roomKey===rk;})){showToast(a.name+' is already inside in '+room.name,true);return;}
+  if(_adRun.length&&!confirm(a.name+' is already inside in '+_adRun.map(function(x){return x.room;}).join(', ')+'.\n\nStart a second day in '+room.name+' too? (each room records its own hours)'))return;
   if(rk!=='sharedSpace'){
     var busy=all.some(function(x){return x.roomKey===rk;})||all.some(function(x){return (x.roomVisits||[]).some(function(v){return !v.timeOut&&v.roomKey===rk;});});
     if(busy&&!confirm(room.name+' is in use by someone else right now. Start the academy day there anyway?'))return;
@@ -17714,6 +17716,131 @@ checkInGuest=function(){
   }
   var r=_wsPrevCheckIn.apply(this,arguments);
   setTimeout(wsRender,0);
+  return r;
+};
+
+
+// ============================================================
+// ACADEMIES ↔ RESERVATIONS ↔ START ACADEMY DAY
+// A booking belongs to an academy by academyKey, or by name (one name inside the other,
+// ignoring Mr./Ms./dots/spaces). Today's bookings show in the Start window (Use = room + time),
+// on the timeline (🎓 Start on the block) and on the academy page. Starting from a booking marks
+// it ✔ arrived and links the running day to it. An academy can be inside in several rooms.
+// ============================================================
+function adNameMatch(a,b){a=rvxNormName(a);b=rvxNormName(b);if(!a||!b)return false;if(a===b)return true;var s=a.length<b.length?a:b,l=a.length<b.length?b:a;return s.length>=5&&l.indexOf(s)!==-1;}
+function adResAcademy(r){
+  if(!r)return null;
+  if(r.academyKey&&academies[r.academyKey])return r.academyKey;
+  var keys=adAcademyKeys(),hit=keys.filter(function(k){return adNameMatch(academies[k].name,r.client);});
+  return hit.length===1?hit[0]:null;
+}
+rvxIsOwnBooking=function(r,key){return adResAcademy(r)===key;};
+var AD_ROOMKEY_BY_NAME={};Object.keys(RVX_ROOM_NAME).forEach(function(k){AD_ROOMKEY_BY_NAME[RVX_ROOM_NAME[k]]=k;});
+function adResRoomKey(r){if(AD_ROOMKEY_BY_NAME[r.room])return AD_ROOMKEY_BY_NAME[r.room];var m=ROOM_VISIT_ROOMS.find(function(x){return x.name===r.room;});return m?m.key:'';}
+function adRunning(key){return loadData('activeSessions',[]).filter(function(x){return x.academyDay&&x.academyDay.key===key;});}
+function adTodayBookings(key){
+  var t=today(),run=adRunning(key);
+  return (reservations||[]).filter(function(r){var st=r.status||'upcoming';return r.date===t&&st!=='no_show'&&st!=='no-show'&&st!=='cancelled'&&st!=='rejected'&&st!=='pending'&&adResAcademy(r)===key;})
+    .sort(function(a,b){return timeToMin(a.from)-timeToMin(b.from);})
+    .map(function(r){var on=run.find(function(x){return x.academyDay.resId===r.id||(!x.academyDay.resId&&x.roomKey===adResRoomKey(r));});return {r:r,inside:on||null};});
+}
+var _adPick=null;
+function adBookingsBox(){
+  var box=document.getElementById('ad-bookings');if(!box)return;
+  var k=(document.getElementById('ad-academy')||{}).value;if(!k){box.innerHTML='';return;}
+  var list=adTodayBookings(k);
+  if(!list.length){box.innerHTML='<div style="font-size:12px;color:var(--text3);margin:-4px 0 10px;">No booking for this academy today.</div>';return;}
+  box.innerHTML='<div style="font-size:12px;font-weight:600;color:var(--text2);margin:-2px 0 4px;">📅 Booked today</div>'+list.map(function(b){
+    var r=b.r,picked=_adPick===r.id;
+    return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;border:1px solid '+(picked?'var(--accent)':'var(--border)')+';background:'+(picked?'var(--accent-bg,rgba(99,102,241,.08))':'var(--bg3)')+';border-radius:var(--radius-sm);margin-bottom:5px;font-size:12px;">'
+      +'<span><strong>'+adEsc(r.room)+'</strong> · '+fmt12(r.from)+'–'+fmt12(r.to)+(b.inside?' · <span style="color:var(--green);">inside now</span>':'')+'</span>'
+      +(b.inside?'':'<button type="button" class="btn btn-sm '+(picked?'btn-primary':'btn-outline')+'" onclick="adUseBooking(\''+r.id+'\')">'+(picked?'✓ Using':'Use')+'</button>')+'</div>';
+  }).join('')+'<div style="height:6px;"></div>';
+}
+function adUseBooking(id){
+  var r=(reservations||[]).find(function(x){return x.id===id;});if(!r)return;
+  _adPick=id;
+  var rk=adResRoomKey(r),sel=document.getElementById('ad-room');if(rk&&sel)sel.value=rk;
+  if(_adMode==='done'){document.getElementById('ad-tin').value=r.from;document.getElementById('ad-tout').value=r.to;}
+  adBookingsBox();try{adDoneCalc();}catch(e){}
+}
+var _adlPrevOpenStart=adOpenStart;
+adOpenStart=function(preKey,mode,resId){
+  _adPick=null;
+  var r=_adlPrevOpenStart.apply(this,[preKey,mode]);
+  var m=document.getElementById('ad-start-modal');if(!m)return r;
+  if(!document.getElementById('ad-bookings')){
+    document.getElementById('ad-academy-note').insertAdjacentHTML('afterend','<div id="ad-bookings"></div>');
+    document.getElementById('ad-academy').addEventListener('change',function(){_adPick=null;adAutoPick();adBookingsBox();});
+  }
+  [].forEach.call(document.querySelectorAll('#ad-room option'),function(op){var rn=RVX_ROOM_NAME[op.value];if(rn&&rn!==op.textContent&&op.textContent.indexOf(' · ')===-1)op.textContent=op.textContent+' · '+rn;});
+  if(resId)adUseBooking(resId);else adAutoPick();
+  adBookingsBox();
+  return r;
+};
+function adAutoPick(){
+  var k=(document.getElementById('ad-academy')||{}).value;if(!k)return;
+  var free=adTodayBookings(k).filter(function(b){return !b.inside;});
+  if(free.length){_adPick=null;adUseBooking(free[0].r.id);}
+}
+var _adlPrevStart=adStart;
+adStart=function(){
+  var k=(document.getElementById('ad-academy')||{}).value,rk=(document.getElementById('ad-room')||{}).value,pick=_adPick,mode=_adMode;
+  var before={};loadData('activeSessions',[]).forEach(function(x){before[x.id]=1;});
+  var r=_adlPrevStart.apply(this,arguments);
+  try{
+    if(mode==='live'){
+      var all=loadData('activeSessions',[]),s=all.find(function(x){return !before[x.id]&&x.academyDay&&x.academyDay.key===k;});
+      if(s){
+        var res=pick&&(reservations||[]).find(function(x){return x.id===pick;});
+        if(res&&adResRoomKey(res)!==s.roomKey)res=null;
+        if(!res){var b=adTodayBookings(k).find(function(b){return adResRoomKey(b.r)===s.roomKey&&(!b.inside||b.inside.id===s.id);});res=b&&b.r;}
+        if(res){
+          s.academyDay.resId=res.id;activeSessions=all;saveData('activeSessions',all);
+          if((res.status||'upcoming')==='upcoming'){res.status='checked_in';saveData('reservations',reservations);}
+          try{renderReservations();}catch(e){}
+        }
+      }
+    }
+    try{renderAcademy(k);}catch(e){}
+  }catch(e){console.warn(e);}
+  return r;
+};
+// timeline: 🎓 Start on today's academy bookings, "🎓 inside" when running
+function adDecorateTimeline(){
+  var board=document.getElementById('reservations-board');if(!board)return;
+  var t=today(),act=loadData('activeSessions',[]);
+  board.querySelectorAll('.rv-block[data-resid]').forEach(function(bl){
+    var r=(reservations||[]).find(function(x){return x.id===bl.getAttribute('data-resid');});if(!r||r.date!==t)return;
+    var k=adResAcademy(r);if(!k)return;
+    var bar=bl.querySelector('div[style*="position:absolute;right:4px"]');if(!bar||bar.querySelector('.ad-tl'))return;
+    var on=act.find(function(x){return x.academyDay&&x.academyDay.key===k&&(x.academyDay.resId===r.id||(!x.academyDay.resId&&x.roomKey===adResRoomKey(r)));});
+    if(on)bar.insertAdjacentHTML('afterbegin','<span class="ad-tl" title="'+adEsc(academies[k].name)+' is inside" style="background:rgba(16,185,129,.95);color:#fff;border-radius:10px;height:16px;padding:0 5px;font-size:9px;font-weight:700;display:flex;align-items:center;white-space:nowrap;">🎓 inside</span>');
+    else if(resSt(r)==='upcoming')bar.insertAdjacentHTML('afterbegin','<button class="ad-tl" onclick="event.stopPropagation();adOpenStart(\''+k+'\',\'live\',\''+r.id+'\')" title="Start the academy day for this booking" style="background:rgba(99,102,241,.95);border:none;color:#fff;border-radius:10px;height:16px;padding:0 5px;font-size:9px;font-weight:700;cursor:pointer;display:flex;align-items:center;white-space:nowrap;">🎓 Start</button>');
+  });
+}
+var _adlPrevRenderRes=renderReservations;
+renderReservations=function(){var r=_adlPrevRenderRes.apply(this,arguments);try{adDecorateTimeline();}catch(e){console.warn(e);}return r;};
+// academy page: every room it is in now + today's bookings
+function adBarHtml(key){
+  var run=adRunning(key),book=adTodayBookings(key).filter(function(b){return !b.inside;});
+  var rows=run.map(function(s){return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0;">'
+      +'<div style="font-size:13px;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:6px;"></span><strong>Inside now</strong> · '+adEsc(s.room)+' · arrived '+fmt12(s.timeIn)+(s.guests>1?' · '+s.guests+' people':'')+'</div>'
+      +'<button class="btn btn-sm" style="background:var(--green);color:#fff;" onclick="adOpenEnd('+s.id+')">🏁 They left — End day</button></div>';}).join('');
+  var bk=book.map(function(b){return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0;">'
+      +'<div style="font-size:13px;">📅 Booked today · <strong>'+adEsc(b.r.room)+'</strong> · '+fmt12(b.r.from)+'–'+fmt12(b.r.to)+'</div>'
+      +'<button class="btn btn-primary btn-sm" onclick="adOpenStart(\''+key+'\',\'live\',\''+b.r.id+'\')">▶ They arrived</button></div>';}).join('');
+  return '<div class="ad-live-bar" style="background:'+(run.length?'rgba(16,185,129,0.08)':'var(--bg3)')+';border:1px solid '+(run.length?'rgba(16,185,129,0.35)':'var(--border)')+';border-radius:var(--radius-sm);padding:8px 14px;margin-bottom:14px;">'
+    +rows+bk
+    +'<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0;'+(rows||bk?'border-top:1px solid var(--border);margin-top:4px;':'')+'">'
+    +'<div style="font-size:12px;color:var(--text3);">🎓 '+(run.length?'Another room, or a finished day':'Record a day: when they arrive, or after they finished')+'</div>'
+    +'<div style="display:flex;gap:8px;"><button class="btn btn-outline btn-sm" onclick="adOpenStart(\''+key+'\',\'live\')">▶ '+(run.length?'Another room':'They arrived')+'</button>'
+    +'<button class="btn btn-outline btn-sm" onclick="adOpenStart(\''+key+'\',\'done\')">✓ Enter in &amp; out</button></div></div></div>';
+}
+var _adlPrevRenderAcademy=renderAcademy;
+renderAcademy=function(key){
+  var r=_adlPrevRenderAcademy.apply(this,arguments);
+  try{var el=document.getElementById('academy-content-'+key);var old=el&&el.querySelector('.ad-live-bar');if(old)old.outerHTML=adBarHtml(key);}catch(e){console.warn(e);}
   return r;
 };
 
