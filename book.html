@@ -232,7 +232,14 @@ function T(en, vars){
 }
 function roomLabel(r){ return T(r); }
 function hoursLabel(n){
-  if(!isAr()) return n===1 ? '1 hour' : n+' hours';
+  var half = Math.abs(n - Math.floor(n) - 0.5) < 0.01, w = Math.floor(n);
+  if(!isAr()) return n===1 ? '1 hour' : (half ? (w===0 ? 'half an hour' : w+'½ hours') : n+' hours');
+  if(half){
+    if(w===0) return 'نصف ساعة';
+    if(w===1) return 'ساعة ونصف';
+    if(w===2) return 'ساعتان ونصف';
+    return w + (w<=10 ? ' ساعات' : ' ساعة') + ' ونصف';
+  }
   if(n===1) return 'ساعة واحدة';
   if(n===2) return 'ساعتان';
   return n + (n<=10 ? ' ساعات' : ' ساعة');
@@ -518,7 +525,7 @@ function render(){
   html += '<div class="slot-legend"><span><span class="legend-dot" style="background:var(--green);"></span>'+T('Available')+'</span><span><span class="legend-dot" style="background:var(--text3);"></span>'+T('Booked')+'</span></div>';
   html += '<div class="slots-grid">';
   var isToday = state.date===todayStr(), shown = 0;
-  for(var m=startMin; m<endMin; m+=60){
+  for(var m=startMin; m+60<=endMin; m+=30){
     var slotEnd = m+60;
     // Times that have already started today are not shown at all (not "booked").
     if(isToday && m < nowMinutes()) continue;
@@ -551,7 +558,7 @@ function switchMode(mode){
 function renderBookingForm(busy, dayEndMin){
   var start = state.selectedStart;
   var maxDur = 0;
-  for(var d=60; d<=dayEndMin-start; d+=60){
+  for(var d=60; d<=dayEndMin-start; d+=30){
     if(rangeIsFree(start, start+d, busy)) maxDur=d; else break;
   }
   if(state.duration>maxDur) state.duration=maxDur||60;
@@ -570,7 +577,7 @@ function renderBookingForm(busy, dayEndMin){
   html += '<label>'+T('Start time')+'</label><input type="text" value="'+fmt12(minToTime(start))+'" disabled style="opacity:0.6;">';
   html += '</div><div>';
   html += '<label>'+T('Duration')+'</label><select id="f-duration" onchange="onDurationChange(this.value)">';
-  for(var d=60; d<=maxDur; d+=60){
+  for(var d=60; d<=maxDur; d+=30){
     html += '<option value="'+d+'" '+(d===state.duration?'selected':'')+'>'+hoursLabel(d/60)+'</option>';
   }
   html += '</select></div></div>';
@@ -622,9 +629,9 @@ function renderPackageFlow(){
     return '<div class="day-pill" data-day="'+i+'" onclick="toggleDayPill(this)">'+lbl+'</div>';
   }).join('') + '</div>';
   html += '<div class="row"><div>';
-  html += '<label>'+T('From *')+'</label><input type="time" id="pkg-line-from" value="09:00">';
+  html += '<label>'+T('From *')+'</label><input type="time" id="pkg-line-from" value="09:00" step="1800">';
   html += '</div><div>';
-  html += '<label>'+T('To *')+'</label><input type="time" id="pkg-line-to" value="11:00">';
+  html += '<label>'+T('To *')+'</label><input type="time" id="pkg-line-to" value="11:00" step="1800">';
   html += '</div></div>';
   html += '<div id="pkg-line-error" class="error-box" style="display:none;"></div>';
   html += '<button class="btn" onclick="addPkgLine()">'+T('+ Add to request')+'</button>';
