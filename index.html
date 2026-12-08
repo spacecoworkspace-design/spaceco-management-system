@@ -17844,6 +17844,45 @@ renderAcademy=function(key){
   return r;
 };
 
+
+// ============================================================
+// ACADEMY BOOKINGS LINK THEMSELVES: name matching tolerates a small typo in the second name
+// ("Doaa Sohb" = "Doaa Sobh"); the Recurring form picks the academy as soon as the client name
+// matches one; any new booking saved without a link gets it when its name matches an academy.
+// ============================================================
+function adLev(a,b){var m=a.length,n=b.length,d=[];for(var i=0;i<=m;i++){d[i]=[i];}for(var j=0;j<=n;j++)d[0][j]=j;
+  for(i=1;i<=m;i++)for(j=1;j<=n;j++)d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a[i-1]===b[j-1]?0:1));return d[m][n];}
+function adTokens(x){return String(x||'').toLowerCase().replace(/\b(ms|mrs|mr|dr|miss|eng)\b\.?/g,' ').split(/[^a-z0-9\u0600-\u06ff]+/).filter(function(t){return t.length>=2;});}
+var _adlPrevNameMatch=adNameMatch;
+adNameMatch=function(a,b){
+  if(_adlPrevNameMatch(a,b))return true;
+  var A=adTokens(a),B=adTokens(b);
+  return A.length>=2&&B.length>=2&&A[0]===B[0]&&A[0].length>=3&&A[1].length>=4&&B[1].length>=4&&adLev(A[1],B[1])<=2;
+};
+function adLinkNewBookings(beforeIds){
+  var n=0;(reservations||[]).forEach(function(r){if(beforeIds[r.id]||r.academyKey)return;var k=adResAcademy(r);if(k){r.academyKey=k;n++;}});
+  if(n){saveData('reservations',reservations);try{renderReservations();}catch(e){}}
+  return n;
+}
+function adIdsNow(){var m={};(reservations||[]).forEach(function(r){m[r.id]=1;});return m;}
+var _adlPrevSaveRes=saveReservation;
+saveReservation=function(){var b=adIdsNow();var r=_adlPrevSaveRes.apply(this,arguments);try{adLinkNewBookings(b);}catch(e){console.warn(e);}return r;};
+var _adlPrevSaveRec=saveRecurring;
+saveRecurring=function(){
+  try{var p=window._rcrPreview;if(p&&!p.academyKey){var k=adResAcademy({client:p.client});if(k)p.academyKey=k;}}catch(e){}
+  var b=adIdsNow();var r=_adlPrevSaveRec.apply(this,arguments);try{adLinkNewBookings(b);}catch(e){console.warn(e);}return r;
+};
+document.addEventListener('input',function(e){
+  var c=e.target;if(!c||c.id!=='rcr-client')return;
+  var sel=document.getElementById('rcr-academy-link');if(!sel)return;
+  var k=adResAcademy({client:c.value});
+  var hint=document.getElementById('rcr-academy-hint');
+  if(!hint){sel.insertAdjacentHTML('afterend','<div id="rcr-academy-hint" style="font-size:11px;color:var(--green);margin-top:4px;"></div>');hint=document.getElementById('rcr-academy-hint');}
+  if(k&&(!sel.value||sel.dataset.auto==='1')){sel.value=k;sel.dataset.auto='1';hint.textContent='🎓 Linked to '+academies[k].name+' automatically';}
+  else if(!k&&sel.dataset.auto==='1'){sel.value='';sel.dataset.auto='';hint.textContent='';}
+});
+document.addEventListener('change',function(e){var sel=e.target;if(!sel||sel.id!=='rcr-academy-link')return;sel.dataset.auto='';var h=document.getElementById('rcr-academy-hint');if(h)h.textContent='';});
+
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
 function acTempPassword(){
