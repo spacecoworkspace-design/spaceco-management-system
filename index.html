@@ -18202,6 +18202,348 @@ openAdminPanel=function(){
 };
 logoutAdmin=function(){closeModal('admin-panel-modal');};
 
+// ============================================================
+// LOYALTY CARDS — a stamp card per customer (phone number).
+// kv 'loyaltyCards' = [{id:'SC-XXXXXXXX', name, phone, createdAt, source:'signup'|'desk',
+//   consent, createdBy, stamps, lastStampDate, rewardsUsed, reviewBonus, history:[...]}]
+// history entry: {at, date, type:'welcome'|'stamp'|'reward'|'review'|'expired'|'removed',
+//   n (+/- stamps), by, auto, why, choice, visitId}
+// Rules (owner, 8 Dec 2026): 1 stamp per paid visit, max 1 a day; package visits and the
+// visit the reward is used on do not earn; 8 stamps = the customer picks a free Shared
+// Space day or the first hour of a private room free; stamps expire 6 months after the
+// last stamp. Stamps are added at checkout, because only then is it known how the visit
+// was paid. The card number is random; it never contains the phone number.
+// ============================================================
+var LY_FULL=8,LY_EXPIRE_DAYS=183;
+var LY_CHOICES={room_first_hour:'Private room: first hour free',shared_day:'Shared Space: free day'};
+if(MG_LISTS.indexOf('loyaltyCards')===-1)MG_LISTS.push('loyaltyCards');
+PAGE_TO_CATEGORY.loyalty='operations';
+AUDIT_LABELS.loyalty_card='Loyalty: new card';AUDIT_LABELS.loyalty_stamp='Loyalty: stamp added';
+AUDIT_LABELS.loyalty_reward='Loyalty: reward used';AUDIT_LABELS.loyalty_review='Loyalty: review bonus';
+AUDIT_LABELS.loyalty_removed='Loyalty: card deleted';
+function lyEsc(x){return _escH(x);}
+function lyCards(){var v=loadData('loyaltyCards',[]);return Array.isArray(v)?v:[];}
+function lySave(list){saveData('loyaltyCards',list);}
+function ly10(p){return String(p||'').replace(/\D/g,'').slice(-10);}
+function lyNormId(s){var t=String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');if(t.indexOf('SC')===0)t=t.slice(2);return t.length===8?'SC-'+t:'';}
+function lyFindByPhone(list,phone){var k=ly10(phone);if(k.length<9)return null;return list.find(function(c){return ly10(c.phone)===k;})||null;}
+function lyFindById(list,id){var n=lyNormId(id);return n?list.find(function(c){return c.id===n;})||null:null;}
+function lyNewId(list){
+  var A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',id;
+  do{var r=new Uint8Array(8);crypto.getRandomValues(r);id='SC-'+Array.prototype.map.call(r,function(x){return A[x%A.length];}).join('');}
+  while(list.some(function(c){return c.id===id;}));
+  return id;
+}
+function lyDays(a,b){return Math.round((new Date(b+'T12:00:00')-new Date(a+'T12:00:00'))/864e5);}
+// Last visit by this phone (any visit, package ones too), cached until the Client Log changes.
+var _lyLastVisit={n:-1,map:{}};
+function lyLastVisitOf(phone){
+  var cl=clients||[];
+  if(_lyLastVisit.n!==cl.length){var m={};cl.forEach(function(v){if(v.isTrial||!v.date)return;var k=ly10(v.phone);if(k.length<9)return;if(!m[k]||v.date>m[k])m[k]=v.date;});_lyLastVisit={n:cl.length,map:m};}
+  return _lyLastVisit.map[ly10(phone)]||'';
+}
+// exceptVisitId: leave out the visit being stamped right now, so a customer coming back after
+// 7 months still loses the old stamps (their new visit must not count as "recent").
+function lyLastActive(c,exceptVisitId){
+  var lv;
+  if(exceptVisitId){var k=ly10(c.phone);lv='';(clients||[]).forEach(function(v){if(v.id!==exceptVisitId&&!v.isTrial&&v.date&&ly10(v.phone)===k&&v.date>lv)lv=v.date;});}
+  else lv=lyLastVisitOf(c.phone);
+  var a=[c.lastStampDate||'',lv,String(c.createdAt||'').slice(0,10)].sort();return a[a.length-1];
+}
+// Stamps expire 6 months after the customer's last visit.
+function lyIsExpired(c,day,exceptVisitId){var la=lyLastActive(c,exceptVisitId);return (c.stamps||0)>0&&!!la&&lyDays(la,day||today())>LY_EXPIRE_DAYS;}
+function lyStamps(c){return lyIsExpired(c)?0:(c.stamps||0);}
+function lyReady(c){return lyStamps(c)>=LY_FULL;}
+function lyWho(){return currentStaffName||'-';}
+function lyPush(c,e){e.at=e.at||new Date().toISOString();e.date=e.date||today();e.by=e.by||lyWho();c.history=c.history||[];c.history.push(e);}
+function lyApplyExpiry(c,exceptVisitId){if(lyIsExpired(c,today(),exceptVisitId)){lyPush(c,{type:'expired',n:-(c.stamps||0),by:'system',why:'no visit for 6 months'});c.stamps=0;}}
+// Adds one visit stamp. Returns '' when added, otherwise the reason it was not.
+function lyAddStamp(c,o){
+  o=o||{};var day=o.date||today();
+  lyApplyExpiry(c,o.visitId);
+  if(c.lastStampDate===day)return 'This card already got its stamp today (max 1 a day).';
+  c.stamps=(c.stamps||0)+1;c.lastStampDate=day;
+  lyPush(c,{type:'stamp',n:1,auto:!!o.auto,why:o.why||'',visitId:o.visitId,date:day});
+  return '';
+}
+function lyCreate(list,name,phone,o){
+  o=o||{};
+  var c={id:lyNewId(list),name:String(name||'').trim().slice(0,80),phone:String(phone||'').trim(),createdAt:new Date().toISOString(),
+    source:o.source||'desk',consent:!!o.consent,createdBy:lyWho(),stamps:0,lastStampDate:'',rewardsUsed:0,reviewBonus:false,history:[]};
+  if(o.welcome!==false){c.stamps=1;c.lastStampDate=today();lyPush(c,{type:'welcome',n:1,why:'welcome gift'});}
+  list.push(c);return c;
+}
+// Visits by this phone number, from the Client Log.
+function lyVisitsOf(c){var k=ly10(c.phone);return k.length<9?[]:(clients||[]).filter(function(v){return !v.isTrial&&ly10(v.phone)===k;});}
+
+// ── automatic stamp at checkout ──
+function lyVisitEarns(v){
+  if(!v||v.isTrial||String(v.name||'').indexOf('🧪')===0)return false;
+  if(v.usedPackage||v.loyaltyReward)return false;
+  return ly10(v.phone).length>=9;
+}
+function lyAutoStamp(v){
+  if(!lyVisitEarns(v))return null;
+  var list=lyCards(),c=lyFindByPhone(list,v.phone);if(!c)return null;
+  var why=lyAddStamp(c,{auto:true,why:'checkout '+(v.room||''),visitId:v.id,date:v.date||today()});
+  if(why)return null;
+  lySave(list);
+  auditLog('loyalty_stamp','+1 stamp for '+c.name+' ('+c.id+') at checkout — now '+lyStamps(c)+'/'+LY_FULL,{card:c.id,auto:true});
+  return c;
+}
+
+// ── reward at checkout: a banner in the checkout window, one click puts the reward in Discount ──
+var _lyPending=null; // {cardId, choice, value, sessionId}
+function lyRewardValue(s,choice){
+  var tout=(document.getElementById('co-timeout')||{}).value||nowTime();
+  if(choice==='shared_day')return Math.round(calcCost('sharedSpace',calcHours(s.timeIn,tout))||0);
+  return Math.round(calcCost(s.roomKey,1)||0);
+}
+function lyCheckoutBanner(){
+  var box=document.getElementById('co-loyalty');
+  if(!box){
+    var disc=document.getElementById('co-discount');if(!disc)return;
+    var row=disc.closest('.form-row');if(!row)return;
+    box=document.createElement('div');box.id='co-loyalty';row.parentNode.insertBefore(box,row.nextSibling);
+  }
+  box.innerHTML='';box.style.display='none';
+  var s=loadData('activeSessions',[]).find(function(x){return x.id===_checkoutSessionId;});
+  if(!s)return;
+  var c=lyFindByPhone(lyCards(),s.phone);if(!c)return;
+  var st=lyStamps(c),html;
+  if(_lyPending&&_lyPending.sessionId===s.id){
+    html='🎁 <strong>Loyalty reward applied</strong>: '+lyEsc(LY_CHOICES[_lyPending.choice])+' — '+_lyPending.value+' LE in Discount. It is marked as used when you check out. '
+      +'<button class="btn btn-outline btn-sm" onclick="lyUndoCheckoutReward()">Undo</button>';
+  }else if(st>=LY_FULL){
+    var shared=s.roomKey==='sharedSpace';
+    var ch=shared?'shared_day':'room_first_hour';
+    html='🎁 <strong>'+lyEsc(c.name)+' has a free reward ready</strong> ('+st+'/'+LY_FULL+' stamps). '
+      +'<button class="btn btn-amber btn-sm" onclick="lyApplyCheckoutReward(\''+ch+'\')">Use it now: '+(shared?'free Shared Space day':'first hour free')+' ('+lyRewardValue(s,ch)+' LE)</button>';
+  }else{
+    html='🎫 Loyalty card '+lyEsc(c.id)+': '+st+'/'+LY_FULL+' stamps'+(c.lastStampDate===today()?' (stamp already added today)':' · +1 stamp at checkout if not paid with a package');
+  }
+  box.innerHTML='<div class="alert" style="margin:-4px 0 14px;padding:10px 12px;border:1px solid var(--border2);border-radius:8px;font-size:13px;line-height:1.7;">'+html+'</div>';
+  box.style.display='';
+}
+function lyApplyCheckoutReward(choice){
+  var s=loadData('activeSessions',[]).find(function(x){return x.id===_checkoutSessionId;});if(!s)return;
+  var c=lyFindByPhone(lyCards(),s.phone);if(!c||!lyReady(c)){showToast('No reward ready on this card',true);return;}
+  var val=lyRewardValue(s,choice);
+  if(!confirm('Use '+c.name+'\'s free reward now?\n\n'+LY_CHOICES[choice]+' = '+val+' LE off.\nThe card goes back to 0/'+LY_FULL+' when you check out.'))return;
+  var d=document.getElementById('co-discount');d.value=(parseFloat(d.value)||0)+val;
+  _lyPending={cardId:c.id,choice:choice,value:val,sessionId:s.id};
+  calcCheckoutTotal();lyCheckoutBanner();
+}
+function lyUndoCheckoutReward(){
+  if(!_lyPending)return;var d=document.getElementById('co-discount');
+  d.value=Math.max(0,(parseFloat(d.value)||0)-_lyPending.value);_lyPending=null;calcCheckoutTotal();lyCheckoutBanner();
+}
+function lyUseReward(c,choice,o){
+  o=o||{};lyApplyExpiry(c);
+  if((c.stamps||0)<LY_FULL)return 'Not enough stamps yet.';
+  c.stamps-=LY_FULL;c.rewardsUsed=(c.rewardsUsed||0)+1;
+  lyPush(c,{type:'reward',n:-LY_FULL,choice:choice,why:o.why||'',visitId:o.visitId,value:o.value});
+  return '';
+}
+var _lyPrevOpenCheckout=openCheckout;
+openCheckout=function(sessionId){
+  // A new checkout starts with no discount (before, the last guest's discount stayed in the box).
+  _lyPending=null;var dEl=document.getElementById('co-discount');if(dEl)dEl.value=0;
+  var r=_lyPrevOpenCheckout.apply(this,arguments);
+  try{lyCheckoutBanner();}catch(e){console.warn(e);}
+  return r;
+};
+var _lyPrevSubmitCheckout=submitCheckout;
+submitCheckout=function(){
+  var pend=_lyPending&&_lyPending.sessionId===_checkoutSessionId?_lyPending:null,n0=clients.length;
+  var r=_lyPrevSubmitCheckout.apply(this,arguments);
+  try{
+    if(clients.length>n0){
+      var v=clients[clients.length-1];
+      if(pend){
+        v.loyaltyReward={card:pend.cardId,choice:pend.choice,value:pend.value};saveData('clients',clients);
+        var list=lyCards(),c=lyFindById(list,pend.cardId);
+        if(c&&!lyUseReward(c,pend.choice,{visitId:v.id,value:pend.value,why:'checkout '+(v.room||'')})){
+          lySave(list);auditLog('loyalty_reward','Used the free reward of '+c.name+' ('+c.id+'): '+LY_CHOICES[pend.choice]+', '+pend.value+' LE off at checkout',{card:c.id});
+          showToast('🎁 Reward used — '+c.name+'\'s card starts again');
+        }
+      }else{
+        var got=lyAutoStamp(v);
+        if(got)showToast('🎫 +1 stamp for '+got.name+' — '+lyStamps(got)+'/'+LY_FULL+(lyReady(got)?' 🎁 reward ready!':''));
+      }
+      if(_lyView&&_lyView.page)lyRender();
+    }
+  }catch(e){console.warn('loyalty',e);}
+  _lyPending=null;
+  return r;
+};
+
+// ── the Loyalty page ──
+var _lyView={page:false,sel:null,q:''};
+function lyMonth(){return today().slice(0,7);}
+function lyStats(){
+  var list=lyCards(),m=lyMonth(),t=today(),s={cards:list.length,newM:0,stampsM:0,autoM:0,rewardsM:0,ready:0};
+  list.forEach(function(c){
+    if(String(c.createdAt||'').slice(0,7)===m)s.newM++;
+    if(lyReady(c))s.ready++;
+    (c.history||[]).forEach(function(e){if(String(e.date||'').slice(0,7)!==m)return;
+      if(e.type==='stamp'){s.stampsM++;if(e.auto)s.autoM++;}if(e.type==='reward')s.rewardsM++;});
+  });
+  // came back: people who visited 31–60 days ago, and whether they visited again in the last 30 days
+  var a=rpAddDays(t,-60),b=rpAddDays(t,-31),c30=rpAddDays(t,-30),have={};
+  list.forEach(function(c){var k=ly10(c.phone);if(k)have[k]=1;});
+  var per={};(clients||[]).forEach(function(v){if(v.isTrial)return;var k=ly10(v.phone);if(k.length<9||!v.date)return;var o=per[k]=per[k]||{old:false,recent:false};
+    if(v.date>=a&&v.date<=b)o.old=true;if(v.date>=c30&&v.date<=t)o.recent=true;});
+  var g={card:[0,0],none:[0,0]};
+  Object.keys(per).forEach(function(k){var o=per[k];if(!o.old)return;var x=have[k]?g.card:g.none;x[0]++;if(o.recent)x[1]++;});
+  s.backCard=g.card[0]?Math.round(g.card[1]/g.card[0]*100)+'%':'—';s.backNone=g.none[0]?Math.round(g.none[1]/g.none[0]*100)+'%':'—';
+  return s;
+}
+function lyStampStrip(n){
+  var h='';for(var i=0;i<LY_FULL;i++)h+='<span style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;margin:2px;font-size:14px;font-weight:700;'
+    +(i<n?'background:var(--accent);color:#1a1305;':'border:1px dashed var(--border2);color:var(--text3);')+'">'+(i<n?'✓':(i===LY_FULL-1?'🎁':''))+'</span>';
+  return h+(n>LY_FULL?' <span style="font-weight:700;">+'+(n-LY_FULL)+'</span>':'');
+}
+function lyHistLabel(e){
+  if(e.type==='welcome')return '🎉 Welcome stamp';
+  if(e.type==='stamp')return '+1 stamp'+(e.auto?' (automatic at checkout)':'')+(e.why&&!e.auto?' — '+e.why:'');
+  if(e.type==='reward')return '🎁 Reward used: '+(LY_CHOICES[e.choice]||e.choice||'')+(e.value?' ('+e.value+' LE)':'');
+  if(e.type==='review')return '⭐ Review bonus +1';
+  if(e.type==='expired')return '⌛ Stamps expired ('+(e.n||0)+')';
+  if(e.type==='removed')return '− stamp removed'+(e.why?' — '+e.why:'');
+  return e.type;
+}
+function lyCardPanel(c){
+  var st=lyStamps(c),vs=lyVisitsOf(c),last=vs.reduce(function(m,v){return !m||v.date>m.date?v:m;},null);
+  var stampedToday=c.lastStampDate===today()&&!lyIsExpired(c);
+  var hist=(c.history||[]).slice().reverse().slice(0,30).map(function(e){var d=new Date(e.at);
+    return '<tr><td style="white-space:nowrap;font-size:12px;">'+formatDate(e.date)+' '+d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'</td><td>'+lyEsc(lyHistLabel(e))+'</td><td style="font-size:12px;">'+lyEsc(e.auto?'auto':e.by||'')+'</td></tr>';}).join('');
+  return '<div class="card" style="margin-bottom:16px;">'
+    +'<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start;">'
+    +'<div><div style="font-size:18px;font-weight:700;">'+lyEsc(c.name)+'</div>'
+    +'<div style="font-size:12px;color:var(--text3);margin-top:3px;">'+lyEsc(c.phone)+' · card <strong style="font-family:monospace;">'+lyEsc(c.id)+'</strong> · since '+formatDate(String(c.createdAt||'').slice(0,10))+' · '+(c.source==='signup'?'signed up by QR':'made at the desk')+(c.consent?' · accepts offers':'')+'</div></div>'
+    +'<div style="text-align:right;"><div style="font-size:28px;font-weight:800;">'+st+' / '+LY_FULL+'</div>'+(lyIsExpired(c)?'<div style="font-size:11px;color:var(--red);">'+(c.stamps||0)+' stamps expired (no visit for 6 months)</div>':'')+'</div></div>'
+    +'<div style="margin:12px 0;">'+lyStampStrip(st)+'</div>'
+    +(st>=LY_FULL?'<div class="alert alert-success" style="margin-bottom:10px;">🎁 Reward ready: the customer picks <strong>a free Shared Space day</strong> or <strong>the first hour of a private room free</strong>. Easiest: use it from the checkout window.</div>':'')
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;">'
+    +'<button class="btn btn-amber btn-sm"'+(stampedToday?' disabled title="Max 1 stamp a day"':'')+' onclick="lyManualStamp(\''+c.id+'\')">+1 stamp</button>'
+    +'<button class="btn btn-outline btn-sm"'+(st>=LY_FULL?'':' disabled title="Needs '+LY_FULL+' stamps"')+' onclick="lyManualReward(\''+c.id+'\')">🎁 Use reward</button>'
+    +'<button class="btn btn-outline btn-sm"'+(c.reviewBonus?' disabled title="Already given (once per customer)"':'')+' onclick="lyReview(\''+c.id+'\')">⭐ Review bonus'+(c.reviewBonus?' ✓':'')+'</button>'
+    +(isAdmin?'<button class="btn btn-outline btn-sm" onclick="lyRemoveStamp(\''+c.id+'\')" title="Take back a stamp added by mistake">− stamp</button>'
+      +'<button class="btn btn-danger btn-sm" onclick="lyDelete(\''+c.id+'\')">Delete card</button>':'')
+    +'</div>'
+    +'<div style="font-size:12px;color:var(--text2);margin-top:12px;">Visits: '+vs.length+(last?' · last visit '+formatDate(last.date):'')+' · rewards used: '+(c.rewardsUsed||0)+'</div>'
+    +'<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>When</th><th>What</th><th>By</th></tr></thead><tbody>'+(hist||'<tr class="empty-row"><td colspan="3">Nothing yet</td></tr>')+'</tbody></table></div>'
+    +'</div>';
+}
+function lySearch(q){
+  var list=lyCards();q=String(q||'').trim();if(!q)return [];
+  var byId=lyFindById(list,q);if(byId)return [byId];
+  var d=q.replace(/\D/g,''),lq=q.toLowerCase();
+  return list.filter(function(c){return (d.length>=4&&String(c.phone||'').replace(/\D/g,'').indexOf(d)!==-1)||String(c.name||'').toLowerCase().indexOf(lq)!==-1;}).slice(0,15);
+}
+function lyRender(){
+  var root=document.getElementById('ly-root');if(!root)return;
+  var S=lyStats(),list=lyCards(),c=_lyView.sel?lyFindById(list,_lyView.sel):null;
+  var stat=function(lbl,val,sub){return '<div class="stat"><div class="stat-label">'+lbl+'</div><div class="stat-value">'+val+'</div><div class="stat-sub">'+sub+'</div></div>';};
+  var res=_lyView.q&&!c?lySearch(_lyView.q):[];
+  var resHtml=_lyView.q&&!c?(res.length?res.map(function(x){return '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);">'
+      +'<div><strong>'+lyEsc(x.name)+'</strong> <span style="font-size:12px;color:var(--text3);">'+lyEsc(x.phone)+' · '+lyEsc(x.id)+'</span></div>'
+      +'<div>'+lyStamps(x)+'/'+LY_FULL+' <button class="btn btn-outline btn-sm" onclick="lyOpen(\''+x.id+'\')">Open</button></div></div>';}).join('')
+    :'<div style="font-size:13px;color:var(--text3);padding:6px 0;">No card for “'+lyEsc(_lyView.q)+'”. '+(_lyView.q.replace(/\D/g,'').length>=10?'<button class="btn btn-amber btn-sm" onclick="lyNewCard()">Make a card for this number</button>':'')+'</div>'):'';
+  // latest activity
+  var act=[];list.forEach(function(x){(x.history||[]).forEach(function(e){act.push({c:x,e:e});});});
+  act.sort(function(a,b){return a.e.at<b.e.at?1:-1;});
+  var actHtml=act.slice(0,25).map(function(a){var d=new Date(a.e.at);
+    return '<tr><td style="white-space:nowrap;font-size:12px;">'+(a.e.date===today()?'Today':formatDate(a.e.date))+' '+d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'</td>'
+      +'<td><a href="#" onclick="lyOpen(\''+a.c.id+'\');return false;">'+lyEsc(a.c.name)+'</a></td><td>'+lyEsc(lyHistLabel(a.e))+'</td><td style="font-size:12px;">'+lyEsc(a.e.auto?'auto':a.e.by||'')+'</td></tr>';}).join('');
+  root.innerHTML='<div class="page-header" style="margin-bottom:16px;"><div><div class="page-title" style="font-size:22px;font-weight:700;">🎫 Loyalty Cards</div>'
+    +'<div style="font-size:13px;color:var(--text2);margin-top:4px;">'+LY_FULL+' stamps = a free Shared Space day or the first hour of a private room free · 1 stamp per paid visit (not package visits), max 1 a day, added automatically at checkout · stamps expire after 6 months without a visit</div></div>'
+    +'<button class="btn btn-amber" onclick="lyNewCard()">+ New card</button></div>'
+    +'<div class="grid-4 mb-16">'+stat('Cardholders',S.cards,'+'+S.newM+' this month')+stat('Stamps this month',S.stampsM,'auto '+S.autoM+' · by hand '+(S.stampsM-S.autoM))
+    +stat('Rewards used',S.rewardsM,S.ready+' ready now')+stat('Came back within 30 days',S.backCard,'without a card: '+S.backNone)+'</div>'
+    +'<div class="card" style="margin-bottom:16px;"><div class="card-title">Find a card</div>'
+    +'<input id="ly-q" type="search" placeholder="Phone, name or card number (SC-…)" value="'+lyEsc(_lyView.q)+'" oninput="lyQ(this.value)" onkeydown="if(event.key===\'Enter\')lyQ(this.value,true)" style="width:100%;">'
+    +(c?'<div style="margin-top:8px;"><button class="btn btn-outline btn-sm" onclick="lyQ(\'\')">← Back to search</button></div>':resHtml)+'</div>'
+    +(c?lyCardPanel(c):'')
+    +'<div class="card" style="margin-bottom:16px;"><div class="card-title">Latest activity</div><div class="table-wrap"><table><thead><tr><th>Time</th><th>Customer</th><th>What</th><th>By</th></tr></thead><tbody>'
+    +(actHtml||'<tr class="empty-row"><td colspan="4">No cards yet. Make the first one with “+ New card”.</td></tr>')+'</tbody></table></div></div>'
+    +(isAdmin?'<div class="card" style="margin-bottom:16px;opacity:.75;"><div class="card-title">Send an offer <span style="font-size:11px;color:var(--text3);">owner only</span></div><div style="font-size:13px;color:var(--text2);">Offers appear on the customers\' phones once the cards are in Apple Wallet and Google Wallet (next step, after the Apple and Google accounts are ready).</div></div>':'');
+  var qi=document.getElementById('ly-q');if(qi&&document.activeElement!==qi&&!c&&_lyView.focus){qi.focus();qi.setSelectionRange(qi.value.length,qi.value.length);}
+}
+function lyQ(v,enter){
+  _lyView.q=String(v||'');_lyView.sel=null;_lyView.focus=true;
+  if(enter){var r=lySearch(v);if(r.length===1){_lyView.sel=r[0].id;}}
+  lyRender();
+  var qi=document.getElementById('ly-q');if(qi&&!_lyView.sel){qi.focus();qi.setSelectionRange(qi.value.length,qi.value.length);}
+}
+function lyOpen(id){_lyView.sel=id;_lyView.focus=false;lyRender();window.scrollTo(0,0);}
+function lyNewCard(){
+  var q=_lyView.q||'',d=q.replace(/\D/g,'');
+  var phone=prompt('Customer\'s mobile number:',d.length>=10?q.trim():'');if(phone===null)return;
+  if(ly10(phone).length<10){showToast('Please enter a full mobile number',true);return;}
+  var list=lyCards(),ex=lyFindByPhone(list,phone);
+  if(ex){showToast('This number already has a card');lyOpen(ex.id);return;}
+  var prof=(clientProfiles||[]).find(function(p){return !p.isTrial&&ly10(p.phone)===ly10(phone);});
+  var name=prompt('Customer\'s name:',prof?prof.name:'');if(name===null)return;name=name.trim();
+  if(!name){showToast('Please enter the name',true);return;}
+  var c=lyCreate(list,name,phone,{source:'desk'});lySave(list);
+  auditLog('loyalty_card','New loyalty card for '+c.name+' ('+c.id+') at the desk, welcome stamp',{card:c.id});
+  showToast('🎫 Card made for '+c.name+' — 1/'+LY_FULL+' (welcome stamp)');
+  _lyView.q='';lyOpen(c.id);
+}
+function lyManualStamp(id){
+  var list=lyCards(),c=lyFindById(list,id);if(!c)return;
+  if(!confirm('Add 1 stamp to '+c.name+'\'s card?'))return;
+  var why=lyAddStamp(c,{auto:false,why:'added by hand'});if(why){showToast(why,true);return;}
+  lySave(list);auditLog('loyalty_stamp','+1 stamp by hand for '+c.name+' ('+c.id+') — now '+lyStamps(c)+'/'+LY_FULL,{card:c.id});
+  showToast('+1 stamp — '+lyStamps(c)+'/'+LY_FULL+(lyReady(c)?' 🎁 reward ready!':''));lyRender();
+}
+function lyManualReward(id){
+  var list=lyCards(),c=lyFindById(list,id);if(!c||!lyReady(c))return;
+  var pick=prompt('Which reward is '+c.name+' taking?\n\n1 = Free Shared Space day\n2 = First hour of a private room free\n\n(Remember to take it off the bill. Using it from the checkout window does this for you.)','1');
+  if(pick===null)return;var ch=pick.trim()==='2'?'room_first_hour':(pick.trim()==='1'?'shared_day':'');
+  if(!ch){showToast('Type 1 or 2',true);return;}
+  if(!confirm('Mark '+c.name+'\'s reward as used?\n'+LY_CHOICES[ch]+'\nThe card goes back to 0/'+LY_FULL+'.'))return;
+  var why=lyUseReward(c,ch,{why:'from the Loyalty page'});if(why){showToast(why,true);return;}
+  lySave(list);auditLog('loyalty_reward','Used the free reward of '+c.name+' ('+c.id+'): '+LY_CHOICES[ch]+' (from the Loyalty page)',{card:c.id});
+  showToast('🎁 Reward used');lyRender();
+}
+function lyReview(id){
+  var list=lyCards(),c=lyFindById(list,id);if(!c||c.reviewBonus)return;
+  if(!confirm('Did '+c.name+' show you their Google or Facebook review?\n\nThis gives +1 bonus stamp, once per customer.'))return;
+  lyApplyExpiry(c);c.reviewBonus=true;c.stamps=(c.stamps||0)+1;if(!c.lastStampDate)c.lastStampDate=today();
+  lyPush(c,{type:'review',n:1});lySave(list);
+  auditLog('loyalty_review','Review bonus +1 stamp for '+c.name+' ('+c.id+')',{card:c.id});
+  showToast('⭐ Review bonus added');lyRender();
+}
+function lyRemoveStamp(id){
+  if(!isAdmin)return;var list=lyCards(),c=lyFindById(list,id);if(!c||!(c.stamps>0))return;
+  var why=prompt('Take 1 stamp off '+c.name+'\'s card. Why?','added by mistake');if(why===null)return;
+  c.stamps-=1;lyPush(c,{type:'removed',n:-1,why:why.slice(0,120)});lySave(list);
+  auditLog('loyalty_stamp','−1 stamp for '+c.name+' ('+c.id+'): '+why.slice(0,120),{card:c.id});lyRender();
+}
+function lyDelete(id){
+  if(!isAdmin)return;var list=lyCards(),c=lyFindById(list,id);if(!c)return;
+  if(!confirm('Delete '+c.name+'\'s loyalty card ('+c.id+', '+lyStamps(c)+' stamps)?\n\nThis cannot be undone from the app.'))return;
+  lySave(list.filter(function(x){return x.id!==c.id;}));
+  auditLog('loyalty_removed','Deleted the loyalty card of '+c.name+' ('+c.id+', '+lyStamps(c)+' stamps)',{card:c.id});
+  _lyView.sel=null;lyRender();showToast('Card deleted');
+}
+(function(){
+  if(!document.getElementById('page-loyalty')){
+    var p=document.createElement('div');p.id='page-loyalty';p.className='page';p.innerHTML='<div id="ly-root"></div>';
+    var ref=document.getElementById('page-topclients');if(ref&&ref.parentNode)ref.parentNode.insertBefore(p,ref.nextSibling);
+  }
+  if(!document.querySelector('.nav-item[data-page="loyalty"]')){
+    var tc=document.querySelector('.nav-item[data-page="topclients"]');
+    if(tc){var b=document.createElement('button');b.className='nav-item';b.setAttribute('data-page','loyalty');b.innerHTML='<span class="nav-icon">🎫</span> Loyalty';
+      b.onclick=function(){showPage('loyalty',this);};tc.parentNode.insertBefore(b,tc.nextSibling);}
+  }
+})();
+var _lyPrevShowPage=showPage;
+showPage=function(id,btn){var r=_lyPrevShowPage.apply(this,arguments);_lyView.page=(id==='loyalty');if(id==='loyalty'){try{lyRender();}catch(e){console.warn(e);document.getElementById('ly-root').innerHTML='<div class="alert alert-danger">This page could not be built: '+_escH(e.message)+'</div>';}}return r;};
+
 </script>
 
 
