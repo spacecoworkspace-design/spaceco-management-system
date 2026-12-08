@@ -639,6 +639,7 @@
       <button class="nav-item" data-page="packagerequests" id="nav-packagerequests" onclick="showPage(&#39;packagerequests&#39;,this);renderPackageRequests();"><span class="nav-icon">📦</span> Package Requests <span id="pending-pkg-badge" style="display:none;background:var(--amber);color:#1a1305;border-radius:10px;font-size:10px;padding:1px 6px;margin-left:4px;">0</span></button>
       <button class="nav-item" data-page="lockers" id="nav-lockers" onclick="showPage(&#39;lockers&#39;,this)"><span class="nav-icon">🔐</span> Lockers</button>
       <button class="nav-item" data-page="attendance" onclick="showPage(&#39;attendance&#39;,this)"><span class="nav-icon">🗓</span> Office Attendance</button>
+      <button class="nav-item" data-page="vacations" id="nav-vacations" onclick="showPage('vacations',this)"><span class="nav-icon">🌴</span> Vacations <span id="vac-badge" style="display:none;background:var(--amber);color:#1a1305;border-radius:10px;padding:0 7px;font-size:11px;font-weight:700;margin-left:4px;"></span></button>
       <button class="nav-item" data-page="clients" onclick="showPage(&#39;clients&#39;,this)"><span class="nav-icon">☰</span> Client Log</button>
       <button class="nav-item" data-page="topclients" onclick="showPage(&#39;topclients&#39;,this);renderTopClients();"><span class="nav-icon">🏆</span> Top Performers</button>
     </div>
@@ -1542,6 +1543,7 @@
 <div id="page-bizinfo" class="page"><div id="bi-root"></div></div>
 <div id="page-onlinestats" class="page"><div id="ob-root"></div></div>
 <div id="page-payroll" class="page"><div id="pr-root"></div></div>
+<div id="page-vacations" class="page"><div id="vac-root"></div></div>
 <div id="page-auditlog" class="page">
   <div class="page-header flex-between">
     <div><div class="page-title">🧾 Activity Log</div><div class="page-sub">Who did what, and when — payments, deletions, price changes, voided check-ins, sign-ins</div></div>
@@ -17882,6 +17884,226 @@ document.addEventListener('input',function(e){
   else if(!k&&sel.dataset.auto==='1'){sel.value='';sel.dataset.auto='';hint.textContent='';}
 });
 document.addEventListener('change',function(e){var sel=e.target;if(!sel||sel.id!=='rcr-academy-link')return;sel.dataset.auto='';var h=document.getElementById('rcr-academy-hint');if(h)h.textContent='';});
+
+
+// ============================================================
+// SALARY ADVANCES (owner/admin, part of the private Payroll). An advance is a payment on the
+// person's salary for a month (kind 'advance'), so it comes off what is left to pay.
+// From the shift drawer: kv 'drawerOuts' (shared, no names) takes the cash out of that
+// day/cashier's "Cash in drawer" in the Shift End Settlement. From the owner: drawers untouched.
+// ============================================================
+MG_LISTS.push('drawerOuts','leaves');
+function doList(){return (loadData('drawerOuts',[])||[]).slice();}
+function prAdvance(){
+  if(!isAdmin)return;
+  var esc=_escH,emps=prStaff().filter(function(e){return e.active;});
+  if(!emps.length){showToast('Add the team in 👥 Team & salaries first',true);return;}
+  var names=[];(staff||[]).forEach(function(x){if(x&&x.name&&names.indexOf(x.name)===-1)names.push(x.name);});
+  prModal('💸 Salary advance',
+    '<div class="form-row" style="grid-template-columns:1fr 1fr;">'
+    +'<div class="form-group"><label>Person *</label><select id="adv-emp">'+emps.map(function(e){return '<option value="'+esc(e.id)+'">'+esc(e.name)+'</option>';}).join('')+'</select></div>'
+    +'<div class="form-group"><label>Amount (LE) *</label><input type="number" id="adv-amount" min="1" step="1"></div>'
+    +'<div class="form-group"><label>Date *</label><input type="date" id="adv-date" value="'+today()+'"></div>'
+    +'<div class="form-group"><label>Comes off the salary of</label><input type="month" id="adv-month" value="'+prYmNow()+'"></div>'
+    +'</div>'
+    +'<div class="form-group"><label>Where did the money come from?</label><div style="display:flex;flex-direction:column;gap:6px;font-size:13px;">'
+    +'<label style="display:flex;gap:8px;align-items:center;font-weight:400;"><input type="radio" name="adv-src" value="drawer" checked style="appearance:auto;width:auto;" onchange="advSrc()"> 💵 From a shift drawer (cash)</label>'
+    +'<label style="display:flex;gap:8px;align-items:center;font-weight:400;"><input type="radio" name="adv-src" value="owner" style="appearance:auto;width:auto;" onchange="advSrc()"> 👤 From the owner (not from a drawer)</label></div></div>'
+    +'<div class="form-group" id="adv-drawer-row"><label>Which drawer (cashier on that day)</label><select id="adv-cashier">'+names.map(function(n){return '<option>'+esc(n)+'</option>';}).join('')+'</select>'
+    +'<div style="font-size:11px;color:var(--text3);margin-top:4px;">That day\'s "Cash in drawer" goes down by this amount. Staff only see "Cash taken out by the owner".</div></div>'
+    +'<div class="form-group" id="adv-method-row" style="display:none;"><label>Paid by</label>'+prMethodSelect('adv-method','cash')+'</div>'
+    +'<div class="form-group"><label>Note</label><input type="text" id="adv-note" maxlength="120" placeholder="optional"></div>'
+    +'<button class="btn btn-primary btn-full" onclick="prAdvanceSave()">💸 Record advance</button>');
+  var dt=document.getElementById('adv-date');dt.addEventListener('change',function(){if(dt.value)document.getElementById('adv-month').value=dt.value.slice(0,7);});
+}
+function advSrc(){var d=(document.querySelector('input[name="adv-src"]:checked')||{}).value==='drawer';document.getElementById('adv-drawer-row').style.display=d?'':'none';document.getElementById('adv-method-row').style.display=d?'none':'';}
+function prAdvanceSave(){
+  if(!prCanSave())return;
+  var g=function(i){return document.getElementById(i).value;};
+  var empId=g('adv-emp'),amount=prNum(g('adv-amount')),date=g('adv-date'),ym=g('adv-month')||(date||'').slice(0,7);
+  var src=(document.querySelector('input[name="adv-src"]:checked')||{}).value||'owner';
+  if(!(amount>0)){showToast('Enter the amount',true);return;}
+  if(!date){showToast('Enter the date',true);return;}
+  var emp=prStaff().find(function(e){return e.id===empId;});if(!emp){showToast('Choose the person',true);return;}
+  var r=prRows(ym).find(function(x){return x.emp.id===empId;});
+  if(r&&amount>r.remaining+0.001&&!confirm('This is more than what is left of '+emp.name+'\'s salary for '+prYmLabel(ym)+' ('+prLE(r.remaining)+'). Record it anyway?'))return;
+  var cashier=src==='drawer'?g('adv-cashier'):'';
+  var l=prMonths(),en=prEntry(l,ym,empId);en.payments=en.payments||[];
+  var pid='pay_'+Date.now().toString(36);
+  en.payments.push({id:pid,date:date,amount:amount,method:src==='drawer'?'cash':g('adv-method'),note:'Advance'+(g('adv-note').trim()?' — '+g('adv-note').trim():'')+(src==='drawer'?' (from '+cashier+'\'s drawer)':''),
+    kind:'advance',source:src,drawerCashier:cashier,by:currentStaffName,at:new Date().toISOString()});
+  prSaveMonths(l,ym);
+  if(src==='drawer'){
+    var outs=doList();outs.push({id:'do_'+Date.now().toString(36),date:date,cashier:cashier,amount:amount,reason:'Cash taken out by the owner',linkId:pid,by:currentStaffName,at:new Date().toISOString()});
+    saveData('drawerOuts',outs);
+    try{auditLog('drawer_cash_out','Cash taken out of '+cashier+'\'s drawer on '+formatDate(date)+': '+amount+' LE');}catch(e){}
+  }
+  closeModal('pr-modal');_prYm=ym;prRender();try{calcSettlement();}catch(e){}
+  showToast('Advance recorded — '+prLE(amount)+' off '+prYmLabel(ym));
+}
+function prAdvDelete(ym,empId,payId){
+  if(!prCanSave())return;
+  if(!confirm('Delete this advance?'))return;
+  var l=prMonths(),en=prEntry(l,ym,empId);en.payments=(en.payments||[]).filter(function(p){return p.id!==payId;});
+  prSaveMonths(l,ym);
+  var outs=doList(),n=outs.length;outs=outs.filter(function(o){return o.linkId!==payId;});
+  if(outs.length!==n){saveData('drawerOuts',outs);try{auditLog('drawer_cash_out','Removed a cash-out from a drawer (advance deleted)');}catch(e){}}
+  prRender();try{calcSettlement();}catch(e){}showToast('Advance deleted');
+}
+// deleting an advance from the 💵 Pay window also puts the drawer back
+var _advPrevPayDel=prPayDel;
+prPayDel=function(empId,payId){
+  var before=doList().some(function(o){return o.linkId===payId;});
+  var r=_advPrevPayDel.apply(this,arguments);
+  try{var still=prMonths().some(function(en){return (en.payments||[]).some(function(p){return p.id===payId;});});
+    if(before&&!still){saveData('drawerOuts',doList().filter(function(o){return o.linkId!==payId;}));try{calcSettlement();}catch(e){}}}catch(e){}
+  return r;
+};
+var _advPrevPrRender=prRender;
+prRender=async function(){
+  var r=await _advPrevPrRender.apply(this,arguments);
+  try{
+    var root=document.getElementById('pr-root');if(!root||!isAdmin)return r;
+    var bar=root.querySelector('.page-header button[onclick="prTeam()"]');
+    if(bar&&!root.querySelector('.adv-btn'))bar.insertAdjacentHTML('beforebegin','<button class="btn btn-sm adv-btn" style="background:var(--amber);color:#1a1305;" onclick="prAdvance()">💸 Advance</button>');
+    if(_prView!=='month')return r;
+    var esc=_escH,ym=_prYm,items=[];
+    prRows(ym).forEach(function(row){(row.payments||[]).forEach(function(p){if(p.kind==='advance')items.push({emp:row.emp,p:p});});});
+    if(!items.length)return r;
+    items.sort(function(a,b){return a.p.date<b.p.date?-1:1;});
+    var tot=items.reduce(function(a,x){return a+prNum(x.p.amount);},0);
+    root.insertAdjacentHTML('beforeend','<div class="card" style="margin-top:16px;"><div class="card-title">💸 Advances on '+prYmLabel(ym)+' salaries · '+prLE(tot)+'</div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Person</th><th>Amount</th><th>From</th><th>Note</th><th></th></tr></thead><tbody>'
+      +items.map(function(x){var p=x.p;return '<tr><td style="white-space:nowrap;">'+formatDate(p.date)+'</td><td><strong>'+esc(x.emp.name)+'</strong></td><td class="money">'+prLE(p.amount)+'</td>'
+        +'<td style="font-size:12px;">'+(p.source==='drawer'?'💵 '+esc(p.drawerCashier||'')+'\'s drawer':'👤 Owner · '+esc(PR_METHODS[p.method]||p.method||''))+'</td><td style="font-size:12px;">'+esc((p.note||'').replace(/^Advance( — )?/,'').replace(/ \(from .*drawer\)$/,''))+'</td>'
+        +'<td><button class="btn btn-danger btn-sm" onclick="prAdvDelete(\''+ym+'\',\''+esc(x.emp.id)+'\',\''+esc(p.id)+'\')">🗑</button></td></tr>';}).join('')
+      +'</tbody></table></div><div style="font-size:12px;color:var(--text3);margin-top:6px;">Advances are already taken off "Left" above. Advances from a drawer are taken out of that day\'s "Cash in drawer" in the Shift End Settlement.</div></div>');
+  }catch(e){console.warn(e);}
+  return r;
+};
+// Shift End Settlement: cash the owner took out of the drawer
+var _advPrevSeRender=seRender;
+seRender=function(){
+  var r=_advPrevSeRender.apply(this,arguments);
+  try{
+    var d=(document.getElementById('settle-date')||{}).value||today(),who=(document.getElementById('settle-cashier')||{}).value||'all';
+    var outs=doList().filter(function(o){return o.date===d&&(who==='all'||o.cashier===who);});
+    if(!outs.length)return r;
+    var sum=outs.reduce(function(a,o){return a+(+o.amount||0);},0);
+    var el=document.getElementById('settle-drawer');
+    if(el){var v=seNum('settle-drawer')-sum;el.textContent=v+' LE';el.style.color=v<0?'var(--red)':'var(--green)';}
+    var box=document.getElementById('settle-exp');
+    if(box)box.insertAdjacentHTML('beforeend','<div class="do-line" style="margin-top:8px;font-size:12.5px;padding:8px 12px;border-radius:var(--radius-sm);background:rgba(245,166,35,0.12);border:1px solid rgba(245,166,35,0.35);">💵 Cash taken out by the owner'+(who==='all'?'':' from this drawer')+': <strong>'+sum+' LE</strong>'+(who==='all'?' ('+outs.map(function(o){return _escH(o.cashier)+' '+o.amount;}).join(', ')+')':'')+' — already taken off "Cash in drawer".</div>');
+  }catch(e){console.warn(e);}
+  return r;
+};
+
+// ============================================================
+// VACATIONS (everyone). kv 'leaves' = [{id,name,from,to,days,type,note,status:'pending'|'approved'|'refused',
+//   requestedBy,createdAt,decidedBy,decidedAt}]. Staff request days off for themselves and see the team's
+// approved days off; owner/admin approve or refuse, add days off for anyone, and see totals per person.
+// ============================================================
+PAGE_TO_CATEGORY.vacations='operations';
+var VAC_TYPES={annual:'Annual leave',sick:'Sick',unpaid:'Unpaid',emergency:'Emergency',other:'Other'};
+var _vacYm='';
+function vacList(){return (loadData('leaves',[])||[]).slice();}
+function vacDays(a,b){if(!a||!b||b<a)return 0;return Math.round((new Date(b+'T00:00:00')-new Date(a+'T00:00:00'))/864e5)+1;}
+function vacNames(){var n=[];(staff||[]).forEach(function(x){if(x&&x.name&&n.indexOf(x.name)===-1)n.push(x.name);});
+  if(isAdmin)try{prStaff().forEach(function(e){if(e.active&&n.indexOf(e.name)===-1)n.push(e.name);});}catch(e){}
+  if(currentStaffName&&n.indexOf(currentStaffName)===-1)n.push(currentStaffName);return n;}
+function vacBadge(){var b=document.getElementById('vac-badge');if(!b)return;var n=isAdmin?vacList().filter(function(x){return x.status==='pending';}).length:0;b.textContent=n;b.style.display=n?'':'none';}
+function vacEnsureModal(){
+  if(document.getElementById('vac-modal'))return;
+  var m=document.createElement('div');m.className='modal-overlay';m.id='vac-modal';
+  m.innerHTML='<div class="modal" style="width:460px;max-width:96vw;"><div class="modal-header"><div class="modal-title" id="vac-title">🌴 Days off</div><button class="close-btn" onclick="closeModal(\'vac-modal\')">✕</button></div><div id="vac-body"></div></div>';
+  document.body.appendChild(m);
+}
+function vacOpen(){
+  vacEnsureModal();var esc=_escH,admin=isAdmin;
+  document.getElementById('vac-title').textContent=admin?'🌴 Add days off':'🌴 Request days off';
+  document.getElementById('vac-body').innerHTML=
+    (admin?'<div class="form-group"><label>Person *</label><select id="vac-name">'+vacNames().map(function(n){return '<option>'+esc(n)+'</option>';}).join('')+'</select></div>'
+      :'<div style="font-size:13px;margin-bottom:10px;">For: <strong>'+esc(currentStaffName)+'</strong></div>')
+    +'<div class="form-row" style="grid-template-columns:1fr 1fr;"><div class="form-group"><label>From *</label><input type="date" id="vac-from" value="'+today()+'"></div><div class="form-group"><label>To *</label><input type="date" id="vac-to" value="'+today()+'"></div></div>'
+    +'<div class="form-group"><label>Type</label><select id="vac-type">'+Object.keys(VAC_TYPES).map(function(k){return '<option value="'+k+'">'+VAC_TYPES[k]+'</option>';}).join('')+'</select></div>'
+    +'<div class="form-group"><label>Note</label><input type="text" id="vac-note" maxlength="160" placeholder="optional — e.g. who covers the shift"></div>'
+    +'<div id="vac-count" style="font-size:13px;margin-bottom:10px;"></div>'
+    +'<button class="btn btn-primary btn-full" onclick="vacSave()">'+(admin?'✓ Save (approved)':'📨 Send request')+'</button>';
+  var upd=function(){var n=vacDays(document.getElementById('vac-from').value,document.getElementById('vac-to').value);document.getElementById('vac-count').innerHTML=n?'<strong>'+n+'</strong> day'+(n>1?'s':''):'<span style="color:var(--red);">"To" must be on or after "From"</span>';};
+  ['vac-from','vac-to'].forEach(function(i){document.getElementById(i).addEventListener('change',upd);});
+  document.getElementById('vac-from').addEventListener('change',function(){var t=document.getElementById('vac-to');if(t.value<this.value)t.value=this.value;upd();});
+  upd();openModal('vac-modal');
+}
+function vacSave(){
+  var name=isAdmin?document.getElementById('vac-name').value:currentStaffName;
+  var from=document.getElementById('vac-from').value,to=document.getElementById('vac-to').value,n=vacDays(from,to);
+  if(!name){showToast('Choose the person',true);return;}
+  if(!n){showToast('Check the dates',true);return;}
+  var l=vacList();
+  var clash=l.find(function(x){return x.name===name&&x.status!=='refused'&&x.from<=to&&x.to>=from;});
+  if(clash&&!confirm(name+' already has days off '+formatDate(clash.from)+' – '+formatDate(clash.to)+'. Save anyway?'))return;
+  var now=new Date().toISOString();
+  var rec={id:'lv_'+Date.now().toString(36),name:name,from:from,to:to,days:n,type:document.getElementById('vac-type').value,note:document.getElementById('vac-note').value.trim(),
+    status:isAdmin?'approved':'pending',requestedBy:currentStaffName,createdAt:now};
+  if(isAdmin){rec.decidedBy=currentStaffName;rec.decidedAt=now;}
+  l.push(rec);saveData('leaves',l);
+  try{auditLog(isAdmin?'leave_added':'leave_requested',(isAdmin?'Days off added for ':'Days off requested by ')+name+': '+formatDate(from)+' – '+formatDate(to)+' ('+n+' day'+(n>1?'s':'')+', '+VAC_TYPES[rec.type]+')');}catch(e){}
+  closeModal('vac-modal');_vacYm=from.slice(0,7);vacRender();vacBadge();
+  showToast(isAdmin?'Days off saved':'Request sent — the owner will approve it');
+}
+function vacDecide(id,ok){
+  if(!isAdmin)return;
+  var l=vacList(),x=l.find(function(v){return v.id===id;});if(!x)return;
+  x.status=ok?'approved':'refused';x.decidedBy=currentStaffName;x.decidedAt=new Date().toISOString();
+  saveData('leaves',l);
+  try{auditLog('leave_'+(ok?'approved':'refused'),(ok?'Approved':'Refused')+' days off for '+x.name+': '+formatDate(x.from)+' – '+formatDate(x.to));}catch(e){}
+  vacRender();vacBadge();showToast(ok?'Approved':'Refused');
+}
+function vacDelete(id){
+  var l=vacList(),x=l.find(function(v){return v.id===id;});if(!x)return;
+  if(!isAdmin&&!(x.name===currentStaffName&&x.status==='pending'))return;
+  if(!confirm(isAdmin?'Delete these days off?':'Cancel this request?'))return;
+  saveData('leaves',l.filter(function(v){return v.id!==id;}));
+  try{auditLog('leave_deleted','Days off removed for '+x.name+': '+formatDate(x.from)+' – '+formatDate(x.to));}catch(e){}
+  vacRender();vacBadge();
+}
+function vacSetYm(ym){_vacYm=ym;vacRender();}
+function vacRender(){
+  var root=document.getElementById('vac-root');if(!root)return;
+  if(!_vacYm)_vacYm=today().slice(0,7);
+  var esc=_escH,ym=_vacYm,a=ym+'-01',b=ym+'-'+String(prDaysIn(ym)).padStart(2,'0'),l=vacList();
+  var ST={pending:['Waiting','badge-amber'],approved:['Approved','badge-green'],refused:['Refused','badge-red']};
+  var row=function(x,actions){var s=ST[x.status]||[x.status,''];return '<tr><td><strong>'+esc(x.name)+'</strong></td><td style="white-space:nowrap;">'+formatDate(x.from)+(x.to!==x.from?' – '+formatDate(x.to):'')+'</td><td>'+x.days+'</td><td style="font-size:12px;">'+esc(VAC_TYPES[x.type]||x.type)+'</td><td style="font-size:12px;">'+esc(x.note||'')+'</td><td><span class="badge '+s[1]+'">'+s[0]+'</span></td><td style="white-space:nowrap;">'+actions(x)+'</td></tr>';};
+  var thead='<thead><tr><th>Person</th><th>Dates</th><th>Days</th><th>Type</th><th>Note</th><th>Status</th><th></th></tr></thead>';
+  var h='<div class="page-header flex-between" style="flex-wrap:wrap;gap:10px;"><div><div class="page-title">🌴 Vacations</div><div class="page-sub">Days off for the team'+(isAdmin?' · requests waiting for you are at the top':' · request days off and see who is off')+'</div></div>'
+    +'<div style="display:flex;gap:8px;align-items:center;"><button class="btn btn-outline btn-sm" onclick="vacSetYm(prYmAdd(_vacYm,-1))">‹</button><strong style="min-width:130px;text-align:center;">'+prYmLabel(ym)+'</strong><button class="btn btn-outline btn-sm" onclick="vacSetYm(prYmAdd(_vacYm,1))">›</button>'
+    +'<button class="btn btn-primary btn-sm" onclick="vacOpen()">'+(isAdmin?'+ Add days off':'+ Request days off')+'</button></div></div>';
+  if(isAdmin){
+    var pend=l.filter(function(x){return x.status==='pending';}).sort(function(x,y){return x.from<y.from?-1:1;});
+    if(pend.length)h+='<div class="card" style="margin-bottom:16px;border:2px solid var(--amber);"><div class="card-title">⏳ Waiting for your answer ('+pend.length+')</div><div class="table-wrap"><table>'+thead+'<tbody>'
+      +pend.map(function(x){return row(x,function(x){return '<button class="btn btn-sm" style="background:var(--green);color:#fff;margin-right:4px;" onclick="vacDecide(\''+x.id+'\',true)">✔ Approve</button><button class="btn btn-danger btn-sm" onclick="vacDecide(\''+x.id+'\',false)">✖ Refuse</button>';});}).join('')+'</tbody></table></div></div>';
+  }
+  var inM=l.filter(function(x){return x.from<=b&&x.to>=a&&(x.status==='approved'||isAdmin||x.name===currentStaffName);}).sort(function(x,y){return x.from<y.from?-1:1;});
+  h+='<div class="card" style="margin-bottom:16px;"><div class="card-title">📅 Who is off in '+prYmLabel(ym)+'</div>'
+    +(inM.length?'<div class="table-wrap"><table>'+thead+'<tbody>'+inM.map(function(x){return row(x,function(x){return (isAdmin||(x.name===currentStaffName&&x.status==='pending'))?'<button class="btn btn-outline btn-sm" onclick="vacDelete(\''+x.id+'\')" title="'+(isAdmin?'Delete':'Cancel my request')+'">🗑</button>':'';});}).join('')+'</tbody></table></div>'
+      :'<div style="color:var(--text3);font-size:13px;">Nobody is off this month.</div>')+'</div>';
+  var year=ym.slice(0,4),ys=year+'-01-01',ye=year+'-12-31';
+  if(isAdmin){
+    var per={};l.filter(function(x){return x.status==='approved'&&x.from<=ye&&x.to>=ys;}).forEach(function(x){var p=per[x.name]=per[x.name]||{total:0};p.total+=x.days;p[x.type]=(p[x.type]||0)+x.days;});
+    var names=Object.keys(per).sort();
+    h+='<div class="card"><div class="card-title">📊 Days off in '+year+' (approved)</div>'+(names.length?'<div class="table-wrap"><table><thead><tr><th>Person</th>'+Object.keys(VAC_TYPES).map(function(k){return '<th>'+VAC_TYPES[k]+'</th>';}).join('')+'<th>Total</th></tr></thead><tbody>'
+      +names.map(function(n){var p=per[n];return '<tr><td><strong>'+esc(n)+'</strong></td>'+Object.keys(VAC_TYPES).map(function(k){return '<td>'+(p[k]||'—')+'</td>';}).join('')+'<td><strong>'+p.total+'</strong></td></tr>';}).join('')+'</tbody></table></div>'
+      :'<div style="color:var(--text3);font-size:13px;">No days off yet this year.</div>')+'</div>';
+  }else{
+    var mine=l.filter(function(x){return x.name===currentStaffName;}).sort(function(x,y){return x.from<y.from?1:-1;}).slice(0,15);
+    h+='<div class="card"><div class="card-title">🙋 My requests</div>'+(mine.length?'<div class="table-wrap"><table>'+thead+'<tbody>'+mine.map(function(x){return row(x,function(x){return x.status==='pending'?'<button class="btn btn-outline btn-sm" onclick="vacDelete(\''+x.id+'\')">Cancel</button>':'';});}).join('')+'</tbody></table></div>'
+      :'<div style="color:var(--text3);font-size:13px;">No requests yet.</div>')+'</div>';
+  }
+  root.innerHTML=h;
+}
+var _vacPrevShowPage=showPage;
+showPage=function(id,btn){var r=_vacPrevShowPage.apply(this,arguments);if(id==='vacations'){try{vacRender();}catch(e){console.warn(e);document.getElementById('vac-root').innerHTML='<div class="alert alert-danger">This page could not be built: '+_escH(e.message)+'</div>';}}return r;};
+setTimeout(function(){try{vacBadge();}catch(e){}},4000);
+setInterval(function(){try{vacBadge();}catch(e){}},60000);
 
 // ---------- Staff accounts (Admin Panel → Security) ----------
 var _acUsers={};
