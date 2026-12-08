@@ -15209,12 +15209,16 @@ function mgMergeInto(key,local,remote){
   return added+removed;
 }
 async function mgSaveMerged(key){
-  var changed=0,ok=false;
+  var changed=0,ok=false,written=null;
   for(var attempt=0;attempt<3;attempt++){
     var remote=await mgReadRemote(key);
     var local=_sbCache[key];                        // the newest copy on this device
     if(local===undefined)return;
     if(remote!==null)changed+=mgMergeInto(key,local,remote);   // unreadable → plain save, never "everything deleted"
+    // Remember exactly which records this write sends. A record added while the write is
+    // on its way (a 2nd checkout a moment later) is NOT in the database yet; counting it as
+    // "known" made the next save think another device had deleted it, and drop it (8 Dec 2026).
+    written=mgIds(local);
     ok=await mgWrite(key,local);
     if(!ok||remote===null)break;
     // another device may have saved at the same moment: check, and merge again if so
@@ -15222,7 +15226,7 @@ async function mgSaveMerged(key){
     var check=await mgReadRemote(key);
     if(check===null||mgSameIds(check,_sbCache[key]))break;
   }
-  if(ok)mgSetBase(key,_sbCache[key]);
+  if(ok&&written)_mgBase[key]=written;
   if(changed){try{mgAfterMerge(key);}catch(e){}}
   return ok;
 }
