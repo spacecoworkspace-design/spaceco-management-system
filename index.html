@@ -18227,7 +18227,25 @@ AUDIT_LABELS.loyalty_reward='Loyalty: reward used';AUDIT_LABELS.loyalty_review='
 AUDIT_LABELS.loyalty_removed='Loyalty: card deleted';
 function lyEsc(x){return _escH(x);}
 function lyCards(){var v=loadData('loyaltyCards',[]);return Array.isArray(v)?v:[];}
-function lySave(list){saveData('loyaltyCards',list);}
+function lySave(list){saveData('loyaltyCards',list);return (typeof _mgQueue!=='undefined'&&_mgQueue.loyaltyCards)||Promise.resolve();}
+// Google Wallet: after the card is saved, refresh it on the customer's phone (if they added it).
+// Never blocks the desk: failures only go to the console.
+function lyNote(c,kind){
+  var s=Math.min(lyStamps(c),LY_FULL),left=Math.max(0,LY_FULL-lyStamps(c));
+  if(kind==='reward_used')return '🎁 Reward used, enjoy! Your card starts again: '+s+' of '+LY_FULL+'. | استمتع بالمكافأة! الكارت بدأ من جديد';
+  if(lyReady(c))return '🎁 Your free reward is ready! Show this card at the desk. | مكافأتك المجانية جاهزة! وري الكارت في الاستقبال';
+  if(kind==='review')return '⭐ Thanks for your review! +1 stamp: '+s+' of '+LY_FULL+'. | شكرًا على تقييمك! +1 ختم';
+  return 'Nice to see you! '+s+' of '+LY_FULL+' stamps, '+left+' more for a free reward. | '+s+' من '+LY_FULL+' أختام';
+}
+function lyWallet(saving,id,opts){
+  opts=opts||{};
+  Promise.resolve(saving).then(async function(){
+    var t=typeof acToken==='function'?await acToken():null;if(!t)return;
+    var r=await _acRawFetch(SUPABASE_URL+'/functions/v1/loyalty-wallet',{method:'POST',headers:{apikey:SUPABASE_ANON_KEY,Authorization:'Bearer '+t,'Content-Type':'application/json'},
+      body:JSON.stringify({action:'sync',card:id,note:opts.note||'',remove:!!opts.remove})});
+    if(!r.ok)console.warn('wallet sync',r.status);
+  }).catch(function(e){console.warn('wallet sync',e);});
+}
 function ly10(p){return String(p||'').replace(/\D/g,'').slice(-10);}
 function lyNormId(s){var t=String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');if(t.indexOf('SC')===0)t=t.slice(2);return t.length===8?'SC-'+t:'';}
 function lyFindByPhone(list,phone){var k=ly10(phone);if(k.length<9)return null;return list.find(function(c){return ly10(c.phone)===k;})||null;}
@@ -18291,7 +18309,7 @@ function lyAutoStamp(v){
   var list=lyCards(),c=lyFindByPhone(list,v.phone);if(!c)return null;
   var why=lyAddStamp(c,{auto:true,why:'checkout '+(v.room||''),visitId:v.id,date:v.date||today()});
   if(why)return null;
-  lySave(list);
+  lyWallet(lySave(list),c.id,{note:lyNote(c,'stamp')});
   auditLog('loyalty_stamp','+1 stamp for '+c.name+' ('+c.id+') at checkout — now '+lyStamps(c)+'/'+LY_FULL,{card:c.id,auto:true});
   return c;
 }
@@ -18368,7 +18386,7 @@ submitCheckout=function(){
         v.loyaltyReward={card:pend.cardId,choice:pend.choice,value:pend.value};saveData('clients',clients);
         var list=lyCards(),c=lyFindById(list,pend.cardId);
         if(c&&!lyUseReward(c,pend.choice,{visitId:v.id,value:pend.value,why:'checkout '+(v.room||'')})){
-          lySave(list);auditLog('loyalty_reward','Used the free reward of '+c.name+' ('+c.id+'): '+LY_CHOICES[pend.choice]+', '+pend.value+' LE off at checkout',{card:c.id});
+          lyWallet(lySave(list),c.id,{note:lyNote(c,'reward_used')});auditLog('loyalty_reward','Used the free reward of '+c.name+' ('+c.id+'): '+LY_CHOICES[pend.choice]+', '+pend.value+' LE off at checkout',{card:c.id});
           showToast('🎁 Reward used — '+c.name+'\'s card starts again');
         }
       }else{
@@ -18500,7 +18518,7 @@ function lyManualStamp(id){
   var list=lyCards(),c=lyFindById(list,id);if(!c)return;
   if(!confirm('Add 1 stamp to '+c.name+'\'s card?'))return;
   var why=lyAddStamp(c,{auto:false,why:'added by hand'});if(why){showToast(why,true);return;}
-  lySave(list);auditLog('loyalty_stamp','+1 stamp by hand for '+c.name+' ('+c.id+') — now '+lyStamps(c)+'/'+LY_FULL,{card:c.id});
+  lyWallet(lySave(list),c.id,{note:lyNote(c,'stamp')});auditLog('loyalty_stamp','+1 stamp by hand for '+c.name+' ('+c.id+') — now '+lyStamps(c)+'/'+LY_FULL,{card:c.id});
   showToast('+1 stamp — '+lyStamps(c)+'/'+LY_FULL+(lyReady(c)?' 🎁 reward ready!':''));lyRender();
 }
 function lyManualReward(id){
@@ -18510,27 +18528,27 @@ function lyManualReward(id){
   if(!ch){showToast('Type 1 or 2',true);return;}
   if(!confirm('Mark '+c.name+'\'s reward as used?\n'+LY_CHOICES[ch]+'\nThe card goes back to 0/'+LY_FULL+'.'))return;
   var why=lyUseReward(c,ch,{why:'from the Loyalty page'});if(why){showToast(why,true);return;}
-  lySave(list);auditLog('loyalty_reward','Used the free reward of '+c.name+' ('+c.id+'): '+LY_CHOICES[ch]+' (from the Loyalty page)',{card:c.id});
+  lyWallet(lySave(list),c.id,{note:lyNote(c,'reward_used')});auditLog('loyalty_reward','Used the free reward of '+c.name+' ('+c.id+'): '+LY_CHOICES[ch]+' (from the Loyalty page)',{card:c.id});
   showToast('🎁 Reward used');lyRender();
 }
 function lyReview(id){
   var list=lyCards(),c=lyFindById(list,id);if(!c||c.reviewBonus)return;
   if(!confirm('Did '+c.name+' show you their Google or Facebook review?\n\nThis gives +1 bonus stamp, once per customer.'))return;
   lyApplyExpiry(c);c.reviewBonus=true;c.stamps=(c.stamps||0)+1;if(!c.lastStampDate)c.lastStampDate=today();
-  lyPush(c,{type:'review',n:1});lySave(list);
+  lyPush(c,{type:'review',n:1});lyWallet(lySave(list),c.id,{note:lyNote(c,'review')});
   auditLog('loyalty_review','Review bonus +1 stamp for '+c.name+' ('+c.id+')',{card:c.id});
   showToast('⭐ Review bonus added');lyRender();
 }
 function lyRemoveStamp(id){
   if(!isAdmin)return;var list=lyCards(),c=lyFindById(list,id);if(!c||!(c.stamps>0))return;
   var why=prompt('Take 1 stamp off '+c.name+'\'s card. Why?','added by mistake');if(why===null)return;
-  c.stamps-=1;lyPush(c,{type:'removed',n:-1,why:why.slice(0,120)});lySave(list);
+  c.stamps-=1;lyPush(c,{type:'removed',n:-1,why:why.slice(0,120)});lyWallet(lySave(list),c.id);
   auditLog('loyalty_stamp','−1 stamp for '+c.name+' ('+c.id+'): '+why.slice(0,120),{card:c.id});lyRender();
 }
 function lyDelete(id){
   if(!isAdmin)return;var list=lyCards(),c=lyFindById(list,id);if(!c)return;
   if(!confirm('Delete '+c.name+'\'s loyalty card ('+c.id+', '+lyStamps(c)+' stamps)?\n\nThis cannot be undone from the app.'))return;
-  lySave(list.filter(function(x){return x.id!==c.id;}));
+  lyWallet(lySave(list.filter(function(x){return x.id!==c.id;})),c.id,{remove:true});
   auditLog('loyalty_removed','Deleted the loyalty card of '+c.name+' ('+c.id+', '+lyStamps(c)+' stamps)',{card:c.id});
   _lyView.sel=null;lyRender();showToast('Card deleted');
 }
