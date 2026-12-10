@@ -25,6 +25,7 @@ const TOKEN_URL = Deno.env.get('GOOGLE_TOKEN_URL') || 'https://oauth2.googleapis
 
 const FULL = 8;
 const CLASS_SUFFIX = 'spaceco_stamps_v1';
+const HERO = `/wallet/hero2.png`; // change the file name to make phones load a new banner
 const SITE = 'https://card.spacecoworkspace.com';
 const BOOK = 'https://book.spacecoworkspace.com/';
 const WHATSAPP = 'https://wa.me/201033104912';
@@ -114,13 +115,14 @@ function classBody() {
     programName: 'SpaceCo Card',
     localizedProgramName: { defaultValue: { language: 'en', value: 'SpaceCo Card' }, translatedValues: [{ language: 'ar', value: 'كارت سبيس كو' }] },
     programLogo: { sourceUri: { uri: `${SITE}/wallet/logo.png` }, contentDescription: { defaultValue: { language: 'en', value: 'SpaceCo logo' } } },
-    heroImage: { sourceUri: { uri: `${SITE}/wallet/hero.png` }, contentDescription: { defaultValue: { language: 'en', value: 'SpaceCo Workspace' } } },
+    heroImage: { sourceUri: { uri: `${SITE}${HERO}` }, contentDescription: { defaultValue: { language: 'en', value: 'SpaceCo Workspace' } } },
     hexBackgroundColor: '#15161c',
     reviewStatus: 'UNDER_REVIEW',
     multipleDevicesAndHoldersAllowedStatus: 'ONE_USER_ALL_DEVICES',
     merchantLocations: LOCATIONS,
   };
 }
+const loc = (en: string, ar: string) => ({ defaultValue: { language: 'en', value: en }, translatedValues: [{ language: 'ar', value: ar }] });
 function objectBody(c: Card, active = true) {
   const s = Math.max(0, Number(c.stamps) || 0);
   const ready = s >= FULL;
@@ -130,8 +132,8 @@ function objectBody(c: Card, active = true) {
     state: active ? 'ACTIVE' : 'INACTIVE',
     accountId: c.id,
     accountName: String(c.name || '').slice(0, 60) || 'SpaceCo member',
-    loyaltyPoints: { label: 'Stamps', balance: { string: `${Math.min(s, FULL)} / ${FULL}${s > FULL ? ` +${s - FULL}` : ''}` } },
-    secondaryLoyaltyPoints: { label: 'Reward', balance: { string: ready ? 'Ready now' : `${FULL - s} to go` } },
+    loyaltyPoints: { label: 'Stamps', localizedLabel: loc('Stamps', 'الأختام'), balance: { string: `${Math.min(s, FULL)} / ${FULL}${s > FULL ? ` +${s - FULL}` : ''}` } },
+    secondaryLoyaltyPoints: { label: 'Free reward', localizedLabel: loc('Free reward', 'المكافأة'), balance: { string: ready ? 'Ready 🎁' : `${FULL - s} stamp${FULL - s === 1 ? '' : 's'} to go` } },
     barcode: { type: 'QR_CODE', value: c.id, alternateText: c.id },
     merchantLocations: LOCATIONS,
     textModulesData: [
@@ -153,7 +155,8 @@ async function ensureClass(force = false) {
     if (p.status >= 300) throw new Error('class create failed: ' + p.status + ' ' + JSON.stringify(p.data).slice(0, 300));
   } else if (g.status === 200) {
     // A design published before a new field existed is brought up to date once.
-    if (force || !Array.isArray(g.data?.merchantLocations) || !g.data.merchantLocations.length) {
+    const stale = !Array.isArray(g.data?.merchantLocations) || !g.data.merchantLocations.length || g.data?.heroImage?.sourceUri?.uri !== `${SITE}${HERO}`;
+    if (force || stale) {
       const u = await wallet('PUT', `loyaltyClass/${classId()}`, classBody());
       if (u.status >= 300) throw new Error('class update failed: ' + u.status + ' ' + JSON.stringify(u.data).slice(0, 300));
     }

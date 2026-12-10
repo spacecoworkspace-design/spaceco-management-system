@@ -18422,10 +18422,29 @@ function lyStats(){
   return s;
 }
 function lyStampStrip(n){
-  var h='';for(var i=0;i<LY_FULL;i++)h+='<span style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;margin:2px;font-size:14px;font-weight:700;'
-    +(i<n?'background:var(--accent);color:#1a1305;':'border:1px dashed var(--border2);color:var(--text3);')+'">'+(i<n?'✓':(i===LY_FULL-1?'🎁':''))+'</span>';
-  return h+(n>LY_FULL?' <span style="font-weight:700;">+'+(n-LY_FULL)+'</span>':'');
+  var h='<div class="ly-strip">';for(var i=0;i<LY_FULL;i++)h+='<span class="ly-dot'+(i<n?' on':'')+(i===LY_FULL-1&&i>=n?' gift':'')+'">'+(i<n?'✓':(i===LY_FULL-1?'🎁':''))+'</span>';
+  return h+(n>LY_FULL?'<span class="ly-extra">+'+(n-LY_FULL)+'</span>':'')+'</div>';
 }
+function lyBar(n){var pct=Math.min(100,Math.round(Math.min(n,LY_FULL)/LY_FULL*100));return '<div class="ly-bar"><span style="width:'+pct+'%"></span></div>';}
+// page styles (once)
+(function(){if(document.getElementById('ly-css'))return;var st=document.createElement('style');st.id='ly-css';st.textContent=
+ '.ly-grid{display:grid;grid-template-columns:minmax(280px,380px) 1fr;gap:16px;align-items:start;margin-bottom:16px;}'
++'@media(max-width:900px){.ly-grid{grid-template-columns:1fr;}}'
++'.ly-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}.ly-chip{font-size:12px;color:var(--text2);background:var(--bg3,rgba(127,127,127,.1));border:1px solid var(--border);border-radius:20px;padding:3px 10px;}'
++'.ly-search{width:100%;font-size:15px;padding:12px 14px;}'
++'.ly-row{display:flex;align-items:center;gap:12px;padding:10px 8px;border-radius:10px;cursor:pointer;border:1px solid transparent;}'
++'.ly-row:hover{background:var(--bg3,rgba(127,127,127,.08));}.ly-row.sel{border-color:var(--accent);background:var(--bg3,rgba(127,127,127,.08));}'
++'.ly-row .nm{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}.ly-row .sub{font-size:11px;color:var(--text3);}'
++'.ly-row .mid{flex:1;min-width:0;}.ly-row .cnt{font-weight:800;font-size:14px;white-space:nowrap;}'
++'.ly-bar{height:6px;border-radius:6px;background:var(--border);overflow:hidden;margin-top:6px;}.ly-bar span{display:block;height:100%;background:var(--accent);border-radius:6px;}'
++'.ly-ready{font-size:10px;font-weight:700;background:var(--accent);color:#1a1305;border-radius:10px;padding:2px 7px;margin-left:6px;}'
++'.ly-strip{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0;}.ly-dot{width:38px;height:38px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;border:1.5px dashed var(--border2);color:var(--text3);}'
++'.ly-dot.on{background:var(--accent);border:none;color:#1a1305;}.ly-dot.gift{border:1.5px solid var(--accent);}.ly-extra{font-weight:800;color:var(--accent);}'
++'.ly-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start;}.ly-big{font-size:34px;font-weight:800;line-height:1;}.ly-big small{font-size:16px;color:var(--text3);font-weight:700;}'
++'.ly-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px;}.ly-actions .btn{min-height:40px;}.ly-admin{margin-left:auto;display:flex;gap:6px;}'
++'.ly-alert{background:rgba(212,168,67,.12);border:1px solid var(--accent);border-radius:10px;padding:10px 12px;font-size:13px;margin:4px 0 12px;}'
++'.ly-empty{text-align:center;color:var(--text3);font-size:13px;padding:40px 10px;}.ly-empty b{display:block;font-size:30px;margin-bottom:6px;}';
+document.head.appendChild(st);})();
 function lyHistLabel(e){
   if(e.type==='welcome')return '🎉 Welcome stamp';
   if(e.type==='stamp')return '+1 stamp'+(e.auto?' (automatic at checkout)':'')+(e.why&&!e.auto?' — '+e.why:'');
@@ -18440,22 +18459,24 @@ function lyCardPanel(c){
   var stampedToday=c.lastStampDate===today()&&!lyIsExpired(c);
   var hist=(c.history||[]).slice().reverse().slice(0,30).map(function(e){var d=new Date(e.at);
     return '<tr><td style="white-space:nowrap;font-size:12px;">'+formatDate(e.date)+' '+d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'</td><td>'+lyEsc(lyHistLabel(e))+'</td><td style="font-size:12px;">'+lyEsc(e.auto?'auto':e.by||'')+'</td></tr>';}).join('');
-  return '<div class="card" style="margin-bottom:16px;">'
-    +'<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start;">'
-    +'<div><div style="font-size:18px;font-weight:700;">'+lyEsc(c.name)+'</div>'
-    +'<div style="font-size:12px;color:var(--text3);margin-top:3px;">'+lyEsc(c.phone)+' · card <strong style="font-family:monospace;">'+lyEsc(c.id)+'</strong> · since '+formatDate(String(c.createdAt||'').slice(0,10))+' · '+(c.source==='signup'?'signed up by QR':'made at the desk')+(c.consent?' · accepts offers':'')+'</div></div>'
-    +'<div style="text-align:right;"><div style="font-size:28px;font-weight:800;">'+st+' / '+LY_FULL+'</div>'+(lyIsExpired(c)?'<div style="font-size:11px;color:var(--red);">'+(c.stamps||0)+' stamps expired (no visit for 6 months)</div>':'')+'</div></div>'
-    +'<div style="margin:12px 0;">'+lyStampStrip(st)+'</div>'
-    +(st>=LY_FULL?'<div class="alert alert-success" style="margin-bottom:10px;">🎁 Reward ready: the customer picks <strong>a free Shared Space day</strong> or <strong>the first hour of a private room free</strong>. Easiest: use it from the checkout window.</div>':'')
-    +'<div style="display:flex;gap:8px;flex-wrap:wrap;">'
-    +'<button class="btn btn-amber btn-sm"'+(stampedToday?' disabled title="Max 1 stamp a day"':'')+' onclick="lyManualStamp(\''+c.id+'\')">+1 stamp</button>'
-    +'<button class="btn btn-outline btn-sm"'+(st>=LY_FULL?'':' disabled title="Needs '+LY_FULL+' stamps"')+' onclick="lyManualReward(\''+c.id+'\')">🎁 Use reward</button>'
-    +'<button class="btn btn-outline btn-sm"'+(c.reviewBonus?' disabled title="Already given (once per customer)"':'')+' onclick="lyReview(\''+c.id+'\')">⭐ Review bonus'+(c.reviewBonus?' ✓':'')+'</button>'
-    +(isAdmin?'<button class="btn btn-outline btn-sm" onclick="lyRemoveStamp(\''+c.id+'\')" title="Take back a stamp added by mistake">− stamp</button>'
-      +'<button class="btn btn-danger btn-sm" onclick="lyDelete(\''+c.id+'\')">Delete card</button>':'')
+  var chip=function(t){return '<span class="ly-chip">'+t+'</span>';};
+  return '<div class="card">'
+    +'<div class="ly-head"><div style="min-width:0;"><div style="font-size:20px;font-weight:700;">'+lyEsc(c.name)+'</div>'
+    +'<div style="font-size:13px;color:var(--text2);margin-top:3px;">'+lyEsc(c.phone)+' · <span style="font-family:monospace;">'+lyEsc(c.id)+'</span></div></div>'
+    +'<div style="text-align:right;"><div class="ly-big">'+st+' / '+LY_FULL+'</div>'+(lyIsExpired(c)?'<div style="font-size:11px;color:var(--red);margin-top:4px;">'+(c.stamps||0)+' stamps expired (no visit for 6 months)</div>':'<div style="font-size:12px;color:var(--text3);margin-top:4px;">'+(st>=LY_FULL?'reward ready':(LY_FULL-st)+' to the reward')+'</div>')+'</div></div>'
+    +lyStampStrip(st)
+    +(st>=LY_FULL?'<div class="ly-alert">🎁 <strong>Reward ready.</strong> The customer picks a free Shared Space day or the first hour of a private room free. Easiest: press “Use it now” in the checkout window.</div>':'')
+    +'<div class="ly-actions">'
+    +'<button class="btn btn-amber"'+(stampedToday?' disabled title="Max 1 stamp a day"':'')+' onclick="lyManualStamp(\''+c.id+'\')">+1 stamp</button>'
+    +'<button class="btn btn-outline"'+(st>=LY_FULL?'':' disabled title="Needs '+LY_FULL+' stamps"')+' onclick="lyManualReward(\''+c.id+'\')">🎁 Use reward</button>'
+    +'<button class="btn btn-outline"'+(c.reviewBonus?' disabled title="Already given (once per customer)"':'')+' onclick="lyReview(\''+c.id+'\')">⭐ Review bonus'+(c.reviewBonus?' ✓':'')+'</button>'
+    +(isAdmin?'<span class="ly-admin"><button class="btn btn-outline btn-sm" onclick="lyRemoveStamp(\''+c.id+'\')" title="Take back a stamp added by mistake">− stamp</button>'
+      +'<button class="btn btn-danger btn-sm" onclick="lyDelete(\''+c.id+'\')">Delete card</button></span>':'')
     +'</div>'
-    +'<div style="font-size:12px;color:var(--text2);margin-top:12px;">Visits: '+vs.length+(last?' · last visit '+formatDate(last.date):'')+' · rewards used: '+(c.rewardsUsed||0)+'</div>'
-    +'<div class="table-wrap" style="margin-top:10px;"><table><thead><tr><th>When</th><th>What</th><th>By</th></tr></thead><tbody>'+(hist||'<tr class="empty-row"><td colspan="3">Nothing yet</td></tr>')+'</tbody></table></div>'
+    +(stampedToday?'<div style="font-size:12px;color:var(--text3);margin-top:6px;">Today’s stamp is already on the card.</div>':'')
+    +'<div class="ly-chips" style="margin-top:14px;">'+chip('Visits: '+vs.length)+(last?chip('Last visit '+formatDate(last.date)):'')+chip('Rewards used: '+(c.rewardsUsed||0))
+    +chip('Since '+formatDate(String(c.createdAt||'').slice(0,10)))+chip(c.source==='signup'?'Signed up by QR':'Made at the desk')+(c.consent?chip('Accepts offers'):'')+'</div>'
+    +'<div class="table-wrap" style="margin-top:14px;"><table><thead><tr><th>When</th><th>What</th><th>By</th></tr></thead><tbody>'+(hist||'<tr class="empty-row"><td colspan="3">Nothing yet</td></tr>')+'</tbody></table></div>'
     +'</div>';
 }
 function lySearch(q){
@@ -18464,15 +18485,29 @@ function lySearch(q){
   var d=q.replace(/\D/g,''),lq=q.toLowerCase();
   return list.filter(function(c){return (d.length>=4&&String(c.phone||'').replace(/\D/g,'').indexOf(d)!==-1)||String(c.name||'').toLowerCase().indexOf(lq)!==-1;}).slice(0,15);
 }
+// most recently active cards first (last history entry)
+function lyRecent(list,n){
+  return list.slice().sort(function(a,b){var x=((a.history||[]).slice(-1)[0]||{}).at||a.createdAt||'',y=((b.history||[]).slice(-1)[0]||{}).at||b.createdAt||'';return x<y?1:-1;}).slice(0,n);
+}
+function lyRow(x,selId){
+  var n=lyStamps(x);
+  return '<div class="ly-row'+(x.id===selId?' sel':'')+'" onclick="lyOpen(\''+x.id+'\')" role="button" tabindex="0" onkeydown="if(event.key===\'Enter\')lyOpen(\''+x.id+'\')">'
+    +'<div class="mid"><div class="nm">'+lyEsc(x.name)+(n>=LY_FULL?'<span class="ly-ready">🎁 READY</span>':'')+'</div><div class="sub">'+lyEsc(x.phone)+' · '+lyEsc(x.id)+'</div>'+lyBar(n)+'</div>'
+    +'<div class="cnt">'+n+'/'+LY_FULL+'</div></div>';
+}
 function lyRender(){
   var root=document.getElementById('ly-root');if(!root)return;
   var S=lyStats(),list=lyCards(),c=_lyView.sel?lyFindById(list,_lyView.sel):null;
   var stat=function(lbl,val,sub){return '<div class="stat"><div class="stat-label">'+lbl+'</div><div class="stat-value">'+val+'</div><div class="stat-sub">'+sub+'</div></div>';};
-  var res=_lyView.q&&!c?lySearch(_lyView.q):[];
-  var resHtml=_lyView.q&&!c?(res.length?res.map(function(x){return '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);">'
-      +'<div><strong>'+lyEsc(x.name)+'</strong> <span style="font-size:12px;color:var(--text3);">'+lyEsc(x.phone)+' · '+lyEsc(x.id)+'</span></div>'
-      +'<div>'+lyStamps(x)+'/'+LY_FULL+' <button class="btn btn-outline btn-sm" onclick="lyOpen(\''+x.id+'\')">Open</button></div></div>';}).join('')
-    :'<div style="font-size:13px;color:var(--text3);padding:6px 0;">No card for “'+lyEsc(_lyView.q)+'”. '+(_lyView.q.replace(/\D/g,'').length>=10?'<button class="btn btn-amber btn-sm" onclick="lyNewCard()">Make a card for this number</button>':'')+'</div>'):'';
+  var q=_lyView.q,res=q?lySearch(q):[];
+  var listHtml;
+  if(q){
+    listHtml=res.length?res.map(function(x){return lyRow(x,c&&c.id);}).join('')
+      :'<div style="font-size:13px;color:var(--text3);padding:10px 4px;">No card for “'+lyEsc(q)+'”. '+(q.replace(/\D/g,'').length>=10?'<div style="margin-top:8px;"><button class="btn btn-amber btn-sm" onclick="lyNewCard()">Make a card for this number</button></div>':'')+'</div>';
+  }else{
+    listHtml=list.length?'<div style="font-size:11px;font-weight:700;color:var(--text3);letter-spacing:.5px;margin:12px 4px 4px;">RECENT CARDS</div>'+lyRecent(list,8).map(function(x){return lyRow(x,c&&c.id);}).join('')
+      :'<div style="font-size:13px;color:var(--text3);padding:10px 4px;">No cards yet. Customers sign up with the desk QR, or press “+ New card”.</div>';
+  }
   // latest activity
   var act=[];list.forEach(function(x){(x.history||[]).forEach(function(e){act.push({c:x,e:e});});});
   act.sort(function(a,b){return a.e.at<b.e.at?1:-1;});
@@ -18480,24 +18515,23 @@ function lyRender(){
     return '<tr><td style="white-space:nowrap;font-size:12px;">'+(a.e.date===today()?'Today':formatDate(a.e.date))+' '+d.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'</td>'
       +'<td><a href="#" onclick="lyOpen(\''+a.c.id+'\');return false;">'+lyEsc(a.c.name)+'</a></td><td>'+lyEsc(lyHistLabel(a.e))+'</td><td style="font-size:12px;">'+lyEsc(a.e.auto?'auto':a.e.by||'')+'</td></tr>';}).join('');
   root.innerHTML='<div class="page-header" style="margin-bottom:16px;"><div><div class="page-title" style="font-size:22px;font-weight:700;">🎫 Loyalty Cards</div>'
-    +'<div style="font-size:13px;color:var(--text2);margin-top:4px;">'+LY_FULL+' stamps = a free Shared Space day or the first hour of a private room free · 1 stamp per paid visit (not package visits), max 1 a day, added automatically at checkout · stamps expire after 6 months without a visit</div></div>'
+    +'<div class="ly-chips"><span class="ly-chip">'+LY_FULL+' stamps = free Shared Space day or first room hour</span><span class="ly-chip">1 stamp per paid visit, max 1 a day</span><span class="ly-chip">Added automatically at checkout</span><span class="ly-chip">Expire after 6 months without a visit</span></div></div>'
     +'<button class="btn btn-amber" onclick="lyNewCard()">+ New card</button></div>'
     +'<div class="grid-4 mb-16">'+stat('Cardholders',S.cards,'+'+S.newM+' this month')+stat('Stamps this month',S.stampsM,'auto '+S.autoM+' · by hand '+(S.stampsM-S.autoM))
     +stat('Rewards used',S.rewardsM,S.ready+' ready now')+stat('Came back within 30 days',S.backCard,'without a card: '+S.backNone)+'</div>'
-    +'<div class="card" style="margin-bottom:16px;"><div class="card-title">Find a card</div>'
-    +'<input id="ly-q" type="search" placeholder="Phone, name or card number (SC-…)" value="'+lyEsc(_lyView.q)+'" oninput="lyQ(this.value)" onkeydown="if(event.key===\'Enter\')lyQ(this.value,true)" style="width:100%;">'
-    +(c?'<div style="margin-top:8px;"><button class="btn btn-outline btn-sm" onclick="lyQ(\'\')">← Back to search</button></div>':resHtml)+'</div>'
-    +(c?lyCardPanel(c):'')
+    +'<div class="ly-grid"><div class="card"><input id="ly-q" class="ly-search" type="search" placeholder="🔍 Phone, name or card number" value="'+lyEsc(q)+'" oninput="lyQ(this.value)" onkeydown="if(event.key===\'Enter\')lyQ(this.value,true)" autocomplete="off">'
+    +'<div style="margin-top:6px;max-height:520px;overflow:auto;">'+listHtml+'</div></div>'
+    +'<div>'+(c?lyCardPanel(c):'<div class="card ly-empty"><b>🎫</b>Search a phone, name or card number,<br>or pick a card from the list.</div>')+'</div></div>'
     +'<div class="card" style="margin-bottom:16px;"><div class="card-title">Latest activity</div><div class="table-wrap"><table><thead><tr><th>Time</th><th>Customer</th><th>What</th><th>By</th></tr></thead><tbody>'
-    +(actHtml||'<tr class="empty-row"><td colspan="4">No cards yet. Make the first one with “+ New card”.</td></tr>')+'</tbody></table></div></div>'
-    +(isAdmin?'<div class="card" style="margin-bottom:16px;opacity:.75;"><div class="card-title">Send an offer <span style="font-size:11px;color:var(--text3);">owner only</span></div><div style="font-size:13px;color:var(--text2);">Offers appear on the customers\' phones once the cards are in Apple Wallet and Google Wallet (next step, after the Apple and Google accounts are ready).</div></div>':'');
-  var qi=document.getElementById('ly-q');if(qi&&document.activeElement!==qi&&!c&&_lyView.focus){qi.focus();qi.setSelectionRange(qi.value.length,qi.value.length);}
+    +(actHtml||'<tr class="empty-row"><td colspan="4">No cards yet. Make the first one with “+ New card”.</td></tr>')+'</tbody></table></div></div>';
+  var qi=document.getElementById('ly-q');if(qi&&(_lyView.focus||!c)&&document.activeElement!==qi){qi.focus();qi.setSelectionRange(qi.value.length,qi.value.length);}
 }
 function lyQ(v,enter){
-  _lyView.q=String(v||'');_lyView.sel=null;_lyView.focus=true;
-  if(enter){var r=lySearch(v);if(r.length===1){_lyView.sel=r[0].id;}}
+  // typing keeps the open card on the right; Enter opens the card when exactly one matches
+  _lyView.q=String(v||'');_lyView.focus=true;
+  if(enter){var r=lySearch(v);if(r.length===1){_lyView.sel=r[0].id;_lyView.focus=false;}}
   lyRender();
-  var qi=document.getElementById('ly-q');if(qi&&!_lyView.sel){qi.focus();qi.setSelectionRange(qi.value.length,qi.value.length);}
+  var qi=document.getElementById('ly-q');if(qi&&_lyView.focus){qi.focus();qi.setSelectionRange(qi.value.length,qi.value.length);}
 }
 function lyOpen(id){_lyView.sel=id;_lyView.focus=false;lyRender();window.scrollTo(0,0);}
 function lyNewCard(){
