@@ -16545,8 +16545,8 @@ function biAuto(){
           'المشروبات والطباعة (بتتحسب عند الخروج):\n'+Object.keys(bycat).map(function(c){return '- '+cn(c,1)+': '+bycat[c].map(function(p){return p.display_name+' '+p.sale_price+' جنيه';}).join('، ');}).join('\n'));
     }
   }catch(e){}
-  add('Booking: rooms can be requested online up to 90 days ahead at https://spacecoworkspace-design.github.io/spaceco-booking/ or on WhatsApp. Every request is confirmed by staff. A booking is held for 20 minutes after its start time; after that it may be released.',
-      'الحجز: ممكن تطلب حجز أونلاين لحد ٩٠ يوم قدّام من https://spacecoworkspace-design.github.io/spaceco-booking/ أو على واتساب. فريق العمل بيأكد كل طلب. الحجز بيتمسك ٢٠ دقيقة بعد ميعاده، وبعدها ممكن يتلغي.');
+  add('Booking: rooms can be requested online up to 90 days ahead at https://book.spacecoworkspace.com/ or on WhatsApp. Every request is confirmed by staff. A booking is held for 20 minutes after its start time; after that it may be released.',
+      'الحجز: ممكن تطلب حجز أونلاين لحد ٩٠ يوم قدّام من https://book.spacecoworkspace.com/ أو على واتساب. فريق العمل بيأكد كل طلب. الحجز بيتمسك ٢٠ دقيقة بعد ميعاده، وبعدها ممكن يتلغي.');
   add('Payment: cash, Instapay or Visa.','الدفع: كاش أو إنستاباي أو فيزا.');
   F.ar=F.ar.map(function(t){return t.replace(/(\d) AM(?![A-Za-z])/g,'$1 ص').replace(/(\d) PM(?![A-Za-z])/g,'$1 م');});
   return F;
