@@ -28,6 +28,9 @@ const CLASS_SUFFIX = 'spaceco_stamps_v1';
 const SITE = 'https://card.spacecoworkspace.com';
 const BOOK = 'https://book.spacecoworkspace.com/';
 const WHATSAPP = 'https://wa.me/201033104912';
+// SpaceCo's pin (from the Google Maps link in Business Info). Phones show the card when the
+// holder is near and stays a while; Google sets the distance. Max 10 locations.
+const LOCATIONS = [{ latitude: 30.1519151, longitude: 31.6035843 }];
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -115,6 +118,7 @@ function classBody() {
     hexBackgroundColor: '#15161c',
     reviewStatus: 'UNDER_REVIEW',
     multipleDevicesAndHoldersAllowedStatus: 'ONE_USER_ALL_DEVICES',
+    merchantLocations: LOCATIONS,
   };
 }
 function objectBody(c: Card, active = true) {
@@ -129,6 +133,7 @@ function objectBody(c: Card, active = true) {
     loyaltyPoints: { label: 'Stamps', balance: { string: `${Math.min(s, FULL)} / ${FULL}${s > FULL ? ` +${s - FULL}` : ''}` } },
     secondaryLoyaltyPoints: { label: 'Reward', balance: { string: ready ? 'Ready now' : `${FULL - s} to go` } },
     barcode: { type: 'QR_CODE', value: c.id, alternateText: c.id },
+    merchantLocations: LOCATIONS,
     textModulesData: [
       { id: 'how', header: 'How it works', body: `A stamp every visit. ${FULL} stamps = a free Shared Space day or your first hour free in a private room. Show this card or give your mobile number at the desk.` },
       { id: 'how_ar', header: 'إزاي بيشتغل', body: `ختم في كل زيارة. ${FULL} أختام = يوم مجاني في المساحة المشتركة أو أول ساعة مجانًا في غرفة خاصة. وري الكارت ده أو قول رقم موبايلك في الاستقبال.` },
@@ -147,7 +152,8 @@ async function ensureClass(force = false) {
     const p = await wallet('POST', 'loyaltyClass', classBody());
     if (p.status >= 300) throw new Error('class create failed: ' + p.status + ' ' + JSON.stringify(p.data).slice(0, 300));
   } else if (g.status === 200) {
-    if (force) {
+    // A design published before a new field existed is brought up to date once.
+    if (force || !Array.isArray(g.data?.merchantLocations) || !g.data.merchantLocations.length) {
       const u = await wallet('PUT', `loyaltyClass/${classId()}`, classBody());
       if (u.status >= 300) throw new Error('class update failed: ' + u.status + ' ' + JSON.stringify(u.data).slice(0, 300));
     }
