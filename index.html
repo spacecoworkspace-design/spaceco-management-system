@@ -2649,7 +2649,10 @@ async function updateProduct(id,fields){
 }
 
 
-var CATEGORY_LABELS={snacks:'🍟 Snacks',drinks:'🥤 Drinks',hot_drinks:'☕ Hot Drinks',printing:'🖨️ Printing',stationery:'✏️ Stationery'};
+var CATEGORY_LABELS={luna:'🍪 Luna',snacks:'🍟 Snacks',drinks:'🥤 Drinks',hot_drinks:'☕ Hot Drinks',printing:'🖨️ Printing',stationery:'✏️ Stationery'};
+// Luna items are stored as snacks (subcategory 'luna'), so sales and reports count
+// them as snacks, but the product pickers and the Stock page show them as their own group.
+function prViewCat(p){return p&&p.subcategory==='luna'?'luna':(p?p.category:'');}
 
 // ── Boot loader: fetch all keys from Supabase before starting the app ──
 var _appReady = false;
@@ -2662,15 +2665,23 @@ async function bootApp() {
   // Show loading overlay
   document.getElementById('boot-overlay').style.display = 'flex';
   try {
-    // Fetch all rows in one query
-    var res = await fetch(SUPABASE_URL + '/rest/v1/spaceco_kv?select=key,value', {
-      headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + SUPABASE_ANON_KEY }
-    });
-    var rows = await res.json();
-    if (Array.isArray(rows)) {
+    // Fetch every data row, a page at a time. The database sends at most 1000
+    // rows per request, and the Activity Log keeps one row per action
+    // ('audit:...'), so one big request used to stop before keys like
+    // activeSessions and attendance_YYYY-MM (16 Dec 2026). Activity Log rows
+    // are skipped here: the Activity Log page reads them itself.
+    var KV_PAGE = 500;
+    for (var kvOffset = 0; ; kvOffset += KV_PAGE) {
+      var res = await fetch(SUPABASE_URL + '/rest/v1/spaceco_kv?select=key,value&key=not.like.audit%3A*&order=key.asc&limit=' + KV_PAGE + '&offset=' + kvOffset, {
+        headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + SUPABASE_ANON_KEY }
+      });
+      if (!res.ok) throw new Error('boot load failed: ' + res.status);
+      var rows = await res.json();
+      if (!Array.isArray(rows)) break;
       rows.forEach(function(row) {
         try { _sbCache[row.key] = JSON.parse(row.value); } catch(e){}
       });
+      if (rows.length < KV_PAGE) break;
     }
   } catch(e) {
     console.warn('Supabase boot fetch failed, using localStorage fallback', e);
@@ -3030,7 +3041,7 @@ var PAGE_TO_CATEGORY={
   dashboard:'dashboard',
   checkin:'operations',attendance:'operations',reservations:'operations',packagerequests:'operations',clients:'operations',topclients:'operations',lockers:'operations',
   shifts:'finance',reports:'finance',vault:'finance',staffdebts:'finance',expenses:'finance',
-  watemplates:'inventory',wasend:'inventory',broadcast:'inventory',sharedpkgs:'inventory',documents:'inventory',
+  stock:'inventory',watemplates:'inventory',wasend:'inventory',broadcast:'inventory',sharedpkgs:'inventory',documents:'inventory',
   'archived-academies':'academies',
   recyclebin:'system',auditlog:'system'
 };
@@ -3575,9 +3586,9 @@ function openCheckout(sessionId){
 function renderCoCatTabs(){
   var el=document.getElementById('co-cat-tabs');
   if(!el)return;
-  var order=['snacks','drinks','hot_drinks','printing','stationery'];
+  var order=['luna','snacks','drinks','hot_drinks','printing','stationery'];
   var cats=[];
-  products.forEach(function(p){if(p.is_active && cats.indexOf(p.category)===-1)cats.push(p.category);});
+  products.forEach(function(p){var c=prViewCat(p);if(p.is_active && cats.indexOf(c)===-1)cats.push(c);});
   cats.sort(function(a,b){return order.indexOf(a)-order.indexOf(b);});
   var btns=['<button type="button" class="btn '+(coActiveCat===''?'btn-primary':'btn-outline')+' btn-sm" onclick="coSelectCat(\'\')">All</button>'];
   cats.forEach(function(c){
@@ -3598,7 +3609,7 @@ function renderCoProductGrid(){
   var search=(document.getElementById('co-prod-search').value||'').toLowerCase().trim();
   var list=products.filter(function(p){
     if(!p.is_active)return false;
-    if(coActiveCat && p.category!==coActiveCat)return false;
+    if(coActiveCat && prViewCat(p)!==coActiveCat)return false;
     if(search && p.display_name.toLowerCase().indexOf(search)===-1)return false;
     return true;
   });
@@ -13807,11 +13818,40 @@ function attDayOf(ds){return new Date(ds+'T00:00').getDay();}
 function attKey(ds){return 'attendance_'+ds.slice(0,7);}
 function attMonthData(ds){var m=loadData(attKey(ds),null);return (m&&typeof m==='object'&&!Array.isArray(m))?m:{};}
 function attRec(ds,id){var m=attMonthData(ds);return m[ds]&&m[ds][id]?m[ds][id]:null;}
-function attPut(ds,id,rec){
-  var m=attMonthData(ds);m[ds]=m[ds]||{};
+function attApply(m,ds,id,rec){
+  m[ds]=m[ds]||{};
   if(rec)m[ds][id]=rec;else delete m[ds][id];
-  if(m[ds]&&!Object.keys(m[ds]).length)delete m[ds];
-  saveData(attKey(ds),m);
+  if(!Object.keys(m[ds]).length)delete m[ds];
+  return m;
+}
+// Save one person's day. The change goes onto the newest copy in the database, so a
+// device that opened with an empty or old month can never wipe the other days.
+var _attQueue=Promise.resolve();
+function attPut(ds,id,rec){
+  var key=attKey(ds);
+  var m=attApply(attMonthData(ds),ds,id,rec);
+  _sbCache[key]=m;
+  try{localStorage.setItem('spaceco_'+key,JSON.stringify(m));}catch(e){}
+  _attQueue=_attQueue.then(async function(){
+    var remote=await mgReadRemote(key);
+    if(remote&&typeof remote==='object'&&!Array.isArray(remote)){
+      // keep every day and person the database has; add what only this device has
+      var local=_sbCache[key]||{};
+      Object.keys(local).forEach(function(d){
+        if(d===ds)return;
+        remote[d]=remote[d]||{};
+        Object.keys(local[d]||{}).forEach(function(p){if(!remote[d][p])remote[d][p]=local[d][p];});
+      });
+      var cur=(local[ds]||{});
+      remote[ds]=remote[ds]||{};
+      Object.keys(cur).forEach(function(p){if(p!==id&&!remote[ds][p])remote[ds][p]=cur[p];});
+      attApply(remote,ds,id,rec);
+      _sbCache[key]=remote;
+    }
+    await sbSet(key,_sbCache[key]);
+    var pg=document.getElementById('page-attendance');
+    if(pg&&pg.classList.contains('active'))renderAttendance();
+  }).catch(function(e){console.warn('attendance save',e);saveData(key,_sbCache[key]);});
 }
 function attWho(){return currentStaffName||(isAdmin?'Admin':'-');}
 function attCanEdit(ds){return isAdmin||ds===today();}
@@ -14633,8 +14673,8 @@ function tbSelCat(c){_tbCat=c;tbRenderModal();}
 function tbRenderModal(){
   var s=loadData('activeSessions',[]).find(function(x){return x.id===_tbSid;});
   if(!s){closeModal('tb-modal');return;}
-  var order=['snacks','drinks','hot_drinks','printing','stationery'],cats=[];
-  products.forEach(function(p){if(p.is_active&&cats.indexOf(p.category)===-1)cats.push(p.category);});
+  var order=['luna','snacks','drinks','hot_drinks','printing','stationery'],cats=[];
+  products.forEach(function(p){var c=prViewCat(p);if(p.is_active&&cats.indexOf(c)===-1)cats.push(c);});
   cats.sort(function(a,b){return order.indexOf(a)-order.indexOf(b);});
   document.getElementById('tb-cats').innerHTML=['<button type="button" class="btn '+(_tbCat===''?'btn-primary':'btn-outline')+' btn-sm" onclick="tbSelCat(\'\')">All</button>'].concat(cats.map(function(c){
     return '<button type="button" class="btn '+(_tbCat===c?'btn-primary':'btn-outline')+' btn-sm" onclick="tbSelCat(\''+c+'\')">'+(CATEGORY_LABELS[c]||c)+'</button>';
@@ -14646,7 +14686,7 @@ function tbRenderGrid(){
   var g=document.getElementById('tb-grid');if(!g)return;
   var s=loadData('activeSessions',[]).find(function(x){return x.id===_tbSid;})||{};
   var q=(document.getElementById('tb-search').value||'').toLowerCase().trim();
-  var list=products.filter(function(p){return p.is_active&&(!_tbCat||p.category===_tbCat)&&(!q||p.display_name.toLowerCase().indexOf(q)!==-1);});
+  var list=products.filter(function(p){return p.is_active&&(!_tbCat||prViewCat(p)===_tbCat)&&(!q||p.display_name.toLowerCase().indexOf(q)!==-1);});
   if(!list.length){g.innerHTML='<div style="grid-column:1/-1;text-align:center;color:var(--text3);font-size:12px;padding:14px;">No products found</div>';return;}
   g.innerHTML=list.map(function(p){
     var line=(s.tab||[]).find(function(x){return x.productId===p.id;}),n=line?line.qty:0;
@@ -15245,6 +15285,27 @@ function mgAfterMerge(key){
   if(on('clients')){try{renderClients();}catch(e){}}
   if(on('dashboard')){try{refreshDashboard();}catch(e){}}
 }
+
+// Guests checked in on another device show here within about 30 seconds, without
+// waiting for this device to save something. Runs in the same queue as saves, and
+// uses the same safe merge, so nothing added on this device can be lost.
+function mgRefreshFromServer(key){
+  var run=(_mgQueue[key]||Promise.resolve()).then(async function(){
+    if(!_appReady||_kvFailed[key])return;          // unsaved change here: the save retry merges first
+    var remote=await mgReadRemote(key);
+    var local=_sbCache[key];
+    if(remote===null||local===undefined)return;
+    var changed=mgMergeInto(key,local,remote);
+    mgSetBase(key,remote);
+    if(changed){
+      try{localStorage.setItem('spaceco_'+key,JSON.stringify(local));}catch(e){}
+      try{mgAfterMerge(key);}catch(e){}
+    }
+  });
+  _mgQueue[key]=run.catch(function(){});
+  return run;
+}
+setInterval(function(){if(_appReady&&!document.hidden)mgRefreshFromServer('activeSessions');},30000);
 
 // ============================================================
 // GUARDS — keep the numbers right from now on
@@ -18599,6 +18660,200 @@ function lyDelete(id){
 })();
 var _lyPrevShowPage=showPage;
 showPage=function(id,btn){var r=_lyPrevShowPage.apply(this,arguments);_lyView.page=(id==='loyalty');if(id==='loyalty'){try{lyRender();}catch(e){console.warn(e);document.getElementById('ly-root').innerHTML='<div class="alert alert-danger">This page could not be built: '+_escH(e.message)+'</div>';}}return r;};
+
+// ============================================================
+// STOCK (🍪 Luna and everything we sell) — the stock we have, by category.
+// Staff type in the amounts by hand (a sale does not lower them). Writes straight
+// to the Product Catalog (`products`): stock_quantity and min_stock; the admin can
+// also change the price. Luna items are snacks with subcategory 'luna' (see prViewCat).
+// ============================================================
+AUDIT_LABELS.stock_changed='Stock updated';AUDIT_LABELS.luna_items_added='Luna items added';
+var LUNA_ITEMS=[
+  {display_name:'Luna Classic Chocolate Cookies (16 pcs)',sale_price:550},
+  {display_name:'Luna Classic Nuts Cookies (16 pcs)',sale_price:500},
+  {display_name:'Luna Classic Mix Box (16 pcs)',sale_price:500},
+  {display_name:'Luna Bites Crunchy Hazelnut Cookies (180 g)',sale_price:180},
+  {display_name:'Luna Mini Box of 2',sale_price:90},
+  {display_name:'Luna Mini Box of 4',sale_price:150}
+];
+var ST_ORDER=['luna','drinks','snacks','stationery','printing','hot_drinks'];
+var _stCat='luna',_stBusy=false;
+function stInt(v){var n=parseInt(v,10);return isNaN(n)?null:n;}
+function stGroups(){
+  var g={};
+  (products||[]).forEach(function(p){
+    if(!p||p.is_active===false||p.inventory_mode!=='retail')return;
+    var c=prViewCat(p);(g[c]=g[c]||[]).push(p);
+  });
+  if(!g.luna)g.luna=[];
+  Object.keys(g).forEach(function(c){g[c].sort(function(a,b){return String(a.display_name).localeCompare(String(b.display_name));});});
+  return g;
+}
+function stCatsOf(g){return Object.keys(g).sort(function(a,b){var x=ST_ORDER.indexOf(a),y=ST_ORDER.indexOf(b);return (x<0?99:x)-(y<0?99:y);});}
+function stIsLow(p){return (+p.min_stock||0)>0&&(+p.stock_quantity||0)<(+p.min_stock||0);}
+function stRowHtml(p){
+  var id=acEsc(p.id),low=stIsLow(p);
+  return '<tr data-st-id="'+id+'">'
+    +'<td>'+(p.emoji?acEsc(p.emoji)+' ':'')+acEsc(p.display_name)+(low?' <span class="badge badge-red">Low</span>':'')+'</td>'
+    +'<td>'+(isAdmin?'<input type="number" min="0" step="1" class="st-price" value="'+(+p.sale_price||0)+'" style="width:90px;" oninput="stMark(this)"> LE':(+p.sale_price||0)+' LE')+'</td>'
+    +'<td><input type="number" min="0" step="1" class="st-qty" value="'+(+p.stock_quantity||0)+'" style="width:90px;" oninput="stMark(this)"></td>'
+    +'<td><input type="number" min="0" step="1" class="st-min" value="'+(+p.min_stock||0)+'" style="width:80px;" oninput="stMark(this)" title="Show Low when the stock goes below this. 0 = never"></td>'
+    +'</tr>';
+}
+function stMark(inp){var tr=inp.closest('tr');if(tr)tr.style.background='var(--amber-bg)';var b=document.getElementById('st-save-btn');if(b)b.disabled=false;}
+function stRender(){
+  var root=document.getElementById('st-root');if(!root)return;
+  var g=stGroups(),cats=stCatsOf(g);
+  if(_stCat&&cats.indexOf(_stCat)===-1)_stCat='';
+  var h='<div class="page-header flex-between">'
+    +'<div><div class="page-title">🍪 Stock</div><div class="page-sub">Luna and everything we sell. Type how many you have, then press Save.</div></div>'
+    +'<div style="display:flex;gap:10px;align-items:center;"><button class="btn btn-outline" onclick="stReload()">↻ Refresh</button>'
+    +'<button class="btn btn-primary" id="st-save-btn" onclick="stSaveAll()" disabled>💾 Save changes</button></div></div>';
+  h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">'
+    +'<button type="button" class="btn '+(_stCat===''?'btn-primary':'btn-outline')+' btn-sm" onclick="stSelCat(\'\')">All</button>'
+    +cats.map(function(c){var low=g[c].filter(stIsLow).length;
+      return '<button type="button" class="btn '+(_stCat===c?'btn-primary':'btn-outline')+' btn-sm" onclick="stSelCat(\''+c+'\')">'+(CATEGORY_LABELS[c]||acEsc(c))+' ('+g[c].length+')'+(low?' · '+low+' low':'')+'</button>';}).join('')
+    +'</div>';
+  (_stCat?[_stCat]:cats).forEach(function(c){
+    var list=g[c];
+    h+='<div class="card mb-16"><div class="card-title flex-between"><span>'+(CATEGORY_LABELS[c]||acEsc(c))+'</span><span style="font-size:12px;color:var(--text3);">'+list.length+' item'+(list.length===1?'':'s')+'</span></div>';
+    if(c==='luna'&&!list.length){
+      h+='<div style="font-size:13px;color:var(--text2);margin-bottom:12px;">The Luna items are not added yet.</div>'
+        +'<div class="table-wrap"><table><thead><tr><th>Item</th><th>Price</th></tr></thead><tbody>'
+        +LUNA_ITEMS.map(function(it){return '<tr><td>🍪 '+acEsc(it.display_name)+'</td><td>'+it.sale_price+' LE</td></tr>';}).join('')
+        +'</tbody></table></div>'
+        +(isAdmin?'<button class="btn btn-amber" style="margin-top:12px;" onclick="stAddLuna()">+ Add these 6 Luna items</button>'
+          :'<div style="font-size:12px;color:var(--text3);margin-top:10px;">The owner adds them from this page.</div>');
+    }else if(!list.length){
+      h+='<div style="font-size:13px;color:var(--text3);">Nothing here yet.</div>';
+    }else{
+      h+='<div class="table-wrap"><table><thead><tr><th>Item</th><th>Price</th><th>In stock</th><th>Low below</th></tr></thead><tbody>'
+        +list.map(stRowHtml).join('')+'</tbody></table></div>';
+    }
+    if(c==='luna'&&list.length&&isAdmin){
+      h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center;">'
+        +'<input type="text" id="st-new-luna-name" placeholder="New Luna item name" style="flex:1;min-width:180px;">'
+        +'<input type="number" id="st-new-luna-price" min="0" placeholder="Price" style="width:100px;">'
+        +'<button class="btn btn-outline btn-sm" onclick="stAddLunaOne()">+ Add Luna item</button></div>';
+    }
+    h+='</div>';
+  });
+  root.innerHTML=h;
+}
+// Fresh numbers from the database; keeps the current list if the read fails (no connection).
+async function stLoadFresh(){
+  try{
+    var r=await fetch(SUPABASE_URL+'/rest/v1/products?select=*&order=category,subcategory,display_name',{headers:{apikey:SUPABASE_ANON_KEY,Authorization:'Bearer '+SUPABASE_ANON_KEY}});
+    if(!r.ok)return false;
+    var rows=await r.json();if(!Array.isArray(rows))return false;
+    products=rows.filter(function(p){return p&&p.category!=='supplies';});
+    return true;
+  }catch(e){return false;}
+}
+function stSelCat(c){
+  if(document.querySelector('#st-root tr[data-st-id][style*="background"]')&&!confirm('You have changes that are not saved. Leave them?'))return;
+  _stCat=c;stRender();
+}
+async function stReload(){
+  if(document.querySelector('#st-root tr[data-st-id][style*="background"]')&&!confirm('You have changes that are not saved. Load the latest numbers anyway?'))return;
+  var ok=await stLoadFresh();refreshMenusAfterProductChange();stRender();if(!ok)showToast('Could not load the latest numbers (no connection?)',true);
+}
+async function stPatch(id,fields){
+  try{
+    var r=await fetch(SUPABASE_URL+'/rest/v1/products?id=eq.'+encodeURIComponent(id),{
+      method:'PATCH',
+      headers:{apikey:SUPABASE_ANON_KEY,Authorization:'Bearer '+SUPABASE_ANON_KEY,'Content-Type':'application/json',Prefer:'return=representation'},
+      body:JSON.stringify(Object.assign({},fields,{updated_at:new Date().toISOString()}))
+    });
+    if(!r.ok)return false;
+    var rows=await r.json();return Array.isArray(rows)&&rows.length===1;
+  }catch(e){return false;}
+}
+async function stSaveAll(){
+  if(_stBusy)return;
+  var rows=[].slice.call(document.querySelectorAll('#st-root tr[data-st-id]')).filter(function(tr){return tr.style.background;});
+  if(!rows.length){showToast('Nothing to save');return;}
+  var jobs=[];
+  for(var i=0;i<rows.length;i++){
+    var tr=rows[i],p=products.find(function(x){return String(x.id)===tr.getAttribute('data-st-id');});if(!p)continue;
+    var q=stInt(tr.querySelector('.st-qty').value),m=stInt(tr.querySelector('.st-min').value),pe=tr.querySelector('.st-price'),pr=pe?stInt(pe.value):+p.sale_price;
+    if(q===null||q<0||m===null||m<0||pr===null||pr<0){showToast('Please use whole numbers of 0 or more ('+p.display_name+')',true);tr.querySelector('.st-qty').focus();return;}
+    var f={};
+    if(q!==(+p.stock_quantity||0))f.stock_quantity=q;
+    if(m!==(+p.min_stock||0))f.min_stock=m;
+    if(pe&&pr!==(+p.sale_price||0))f.sale_price=pr;
+    if(Object.keys(f).length)jobs.push({p:p,f:f});else tr.style.background='';
+  }
+  if(!jobs.length){showToast('Nothing changed');stRender();return;}
+  _stBusy=true;var btn=document.getElementById('st-save-btn');if(btn){btn.disabled=true;btn.textContent='Saving…';}
+  var failed=[];
+  for(var j=0;j<jobs.length;j++){
+    var job=jobs[j],ok=await stPatch(job.p.id,job.f);
+    if(!ok){failed.push(job.p.display_name);continue;}
+    var parts=[];
+    if('stock_quantity' in job.f)parts.push('stock '+(+job.p.stock_quantity||0)+' → '+job.f.stock_quantity);
+    if('min_stock' in job.f)parts.push('low below '+(+job.p.min_stock||0)+' → '+job.f.min_stock);
+    if('sale_price' in job.f)parts.push('price '+(+job.p.sale_price||0)+' → '+job.f.sale_price+' LE');
+    Object.assign(job.p,job.f);
+    try{auditLog('stock_changed',job.p.display_name+': '+parts.join(', '),{productId:job.p.id});}catch(e){}
+  }
+  _stBusy=false;
+  refreshMenusAfterProductChange();stRender();
+  if(failed.length)showToast('Not saved: '+failed.join(', ')+'. Please try again.',true);
+  else showToast('Stock saved ✓');
+}
+function stLunaFields(name,price){
+  return {display_name:name,category:'snacks',subcategory:'luna',sale_price:price,inventory_mode:'retail',unit:'box',stock_quantity:0,min_stock:0,emoji:'🍪',is_active:true};
+}
+async function stAddLuna(){
+  if(!isAdmin||_stBusy)return;
+  var have={};(products||[]).forEach(function(p){if(p&&p.is_active!==false)have[String(p.display_name).trim().toLowerCase()]=1;});
+  var todo=LUNA_ITEMS.filter(function(it){return !have[it.display_name.toLowerCase()];});
+  if(!todo.length){showToast('The Luna items are already there');return;}
+  if(!confirm('Add '+todo.length+' Luna items?\n\n'+todo.map(function(it){return '• '+it.display_name+' — '+it.sale_price+' LE';}).join('\n')+'\n\nThey start with 0 in stock. They also show at checkout under 🍪 Luna.'))return;
+  _stBusy=true;var made=0;
+  for(var i=0;i<todo.length;i++){
+    var row=null;try{row=await createProduct(stLunaFields(todo[i].display_name,todo[i].sale_price));}catch(e){}
+    if(row&&row.id){products.push(row);made++;}
+  }
+  _stBusy=false;
+  if(made)try{auditLog('luna_items_added','Added '+made+' Luna items to the products list');}catch(e){}
+  _stCat='luna';refreshMenusAfterProductChange();stRender();
+  if(made===todo.length)showToast(made+' Luna items added ✓ Now type how many you have.');
+  else showToast(made+' of '+todo.length+' Luna items were added. Press the button again to add the rest.',true);
+}
+async function stAddLunaOne(){
+  if(!isAdmin||_stBusy)return;
+  var n=document.getElementById('st-new-luna-name'),pr=document.getElementById('st-new-luna-price');
+  var name=(n.value||'').trim(),price=stInt(pr.value);
+  if(!name){showToast('Please type the item name',true);return;}
+  if(price===null||price<0){showToast('Please type the price',true);return;}
+  _stBusy=true;var row=null;try{row=await createProduct(stLunaFields(name,price));}catch(e){}_stBusy=false;
+  if(!row||!row.id){showToast('The item was not added. Please try again.',true);return;}
+  products.push(row);
+  try{auditLog('luna_items_added','Added Luna item '+name+' ('+price+' LE)');}catch(e){}
+  refreshMenusAfterProductChange();stRender();showToast(name+' added ✓');
+}
+(function(){
+  if(!document.getElementById('page-stock')){
+    var p=document.createElement('div');p.id='page-stock';p.className='page';p.innerHTML='<div id="st-root"></div>';
+    var ref=document.getElementById('page-expenses');if(ref&&ref.parentNode)ref.parentNode.insertBefore(p,ref.nextSibling);
+  }
+  if(!document.querySelector('.nav-item[data-page="stock"]')){
+    var sec=document.querySelector('.nav-group[data-category="inventory"] .nav-section');
+    if(sec){var b=document.createElement('button');b.className='nav-item';b.setAttribute('data-page','stock');b.innerHTML='<span class="nav-icon">🍪</span> Stock (Luna)';
+      b.onclick=function(){showPage('stock',this);};sec.parentNode.insertBefore(b,sec.nextSibling);}
+  }
+})();
+var _stPrevShowPage=showPage;
+showPage=function(id,btn){
+  var r=_stPrevShowPage.apply(this,arguments);
+  if(id==='stock'){
+    try{stRender();}catch(e){console.warn(e);}
+    stLoadFresh().then(function(ok){if(!ok)return;try{refreshMenusAfterProductChange();var pg=document.getElementById('page-stock');if(pg&&pg.classList.contains('active')&&!document.querySelector('#st-root tr[data-st-id][style*="background"]'))stRender();}catch(e){console.warn(e);}});
+  }
+  return r;
+};
 
 </script>
 
