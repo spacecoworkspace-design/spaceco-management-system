@@ -4619,7 +4619,7 @@ function submitCheckout(){
 
   // Save drink orders if any
   if(tab.length){
-    drinkOrders.push({id:Date.now()+2,date:s.date,cashier:checkoutCashier,client:s.name,items:tab,total:drinksCost,payment:payment});
+    drinkOrders.push({id:Date.now()+2,date:s.date,cashier:checkoutCashier,client:s.name,items:tab,total:drinksCost,payment:payment,lunaStock:lsTake(tab)});
     saveData('drinkOrders',drinkOrders);
   }
 
@@ -5140,7 +5140,7 @@ function submitDrinkOrder(){
   snackLines.forEach(function(s){items.push({name:s.name,qty:1,price:s.price,total:s.price});});
   if(!items.length){showToast('Add at least one item',true);return;}
   var total=items.reduce(function(s,x){return s+x.total;},0);
-  var order={id:Date.now(),date:date,cashier:cashier,client:client,items:items,total:total,payment:payment,created_by:currentUser?currentUser.id:null};
+  var order={id:Date.now(),date:date,cashier:cashier,client:client,items:items,total:total,payment:payment,created_by:currentUser?currentUser.id:null,lunaStock:lsTake(items)};
   drinkOrders.push(order);
   saveData('drinkOrders',drinkOrders);
   // Also reflect in shift payments
@@ -5212,6 +5212,7 @@ function deleteDrinkOrder(id){
   document.getElementById('confirm-delete-btn').onclick=function(){
     var order=drinkOrders.find(function(o){return o.id===id;});
     if(order){recycleBin.push({binId:'bin_'+Date.now()+'_'+Math.random().toString(36).substr(2,5),type:'drink_order',deletedAt:new Date().toISOString(),data:order});}
+    if(order&&order.lunaStock)lsGive(order.lunaStock);
     drinkOrders=drinkOrders.filter(function(o){return o.id!==id;});
     saveData('drinkOrders',drinkOrders);
     saveData('recycleBin',recycleBin);
@@ -10054,6 +10055,7 @@ function performRestore(item){
     case 'drink_order':
       if(!drinkOrders.find(function(o){return o.id===item.data.id;})){
         drinkOrders.push(item.data);
+        if(item.data.lunaStock)lsMove(item.data.lunaStock,-1);
         saveData('drinkOrders',drinkOrders);
       }
       break;
@@ -14916,7 +14918,7 @@ function adEnd(){
   // 2) the drinks
   var tabRec=null,order=null;
   if(tab.length){
-    tabRec={id:'at_'+Date.now(),academyKey:k,academyName:a.name,date:s.date||today(),timeIn:s.timeIn,timeOut:tout,items:JSON.parse(JSON.stringify(tab)),total:tot,status:how==='later'?'owed':'paid',cashier:cashier};
+    tabRec={id:'at_'+Date.now(),academyKey:k,academyName:a.name,date:s.date||today(),timeIn:s.timeIn,timeOut:tout,items:JSON.parse(JSON.stringify(tab)),total:tot,status:how==='later'?'owed':'paid',cashier:cashier,lunaStock:lsTake(tab)};
     if(how==='now'){
       var pay=document.getElementById('ade-method').value||'cash';
       drinkOrders=loadData('drinkOrders',[]);
@@ -18768,6 +18770,56 @@ async function stPatch(id,fields){
     if(!r.ok)return false;
     var rows=await r.json();return Array.isArray(rows)&&rows.length===1;
   }catch(e){return false;}
+}
+// ── Luna stock goes down by itself when Luna items are sold (17 Dec 2026) ──
+// The sale remembers how many of each Luna item it took (order.lunaStock), so a
+// deleted sale gives exactly that back, and restoring it from the bin takes it again.
+// Only Luna items are counted; other products are left as they were.
+var _lsQueue=Promise.resolve();
+function lsTake(items){
+  var m={},any=false;
+  (items||[]).forEach(function(it){
+    if(!it||it.productId==null||!(+it.qty>0))return;
+    var p=(products||[]).find(function(x){return String(x.id)===String(it.productId);});
+    if(!p||p.subcategory!=='luna'||p.inventory_mode==='prepared')return;
+    m[p.id]=(m[p.id]||0)+(+it.qty);any=true;
+  });
+  if(!any)return undefined;
+  lsMove(m,-1);
+  return m;
+}
+function lsGive(m){lsMove(m,1);}
+function lsMove(m,sign){
+  Object.keys(m||{}).forEach(function(id){
+    var n=+m[id];if(!(n>0))return;
+    _lsQueue=_lsQueue.then(function(){return lsAdjust(id,sign*n);}).then(function(ok){
+      if(!ok)showToast('Could not update Luna stock. Please check the Stock page.',true);
+    });
+  });
+}
+async function lsAdjust(id,delta){
+  // read the newest count, then change it only if nobody changed it meanwhile
+  for(var i=0;i<4;i++){
+    try{
+      var r=await fetch(SUPABASE_URL+'/rest/v1/products?id=eq.'+encodeURIComponent(id)+'&select=stock_quantity',{headers:{apikey:SUPABASE_ANON_KEY,Authorization:'Bearer '+SUPABASE_ANON_KEY}});
+      if(!r.ok)return false;
+      var rows=await r.json();if(!Array.isArray(rows)||rows.length!==1)return false;
+      var cur=rows[0].stock_quantity,curN=+cur||0,next=Math.max(0,curN+delta);
+      var w=await fetch(SUPABASE_URL+'/rest/v1/products?id=eq.'+encodeURIComponent(id)+'&stock_quantity='+(cur===null?'is.null':'eq.'+cur),{
+        method:'PATCH',
+        headers:{apikey:SUPABASE_ANON_KEY,Authorization:'Bearer '+SUPABASE_ANON_KEY,'Content-Type':'application/json',Prefer:'return=representation'},
+        body:JSON.stringify({stock_quantity:next,updated_at:new Date().toISOString()})
+      });
+      if(!w.ok)return false;
+      var done=await w.json();
+      if(Array.isArray(done)&&done.length===1){
+        var p=(products||[]).find(function(x){return String(x.id)===String(id);});if(p)p.stock_quantity=next;
+        var pg=document.getElementById('page-stock');if(pg&&pg.classList.contains('active')&&typeof stRender==='function'&&!document.querySelector('#st-root tr[data-st-id][style*="background"]')){try{stRender();}catch(e){}}
+        return true;
+      }
+    }catch(e){return false;}
+  }
+  return false;
 }
 async function stSaveAll(){
   if(_stBusy)return;
