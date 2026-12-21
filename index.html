@@ -18709,7 +18709,7 @@ function stRender(){
   if(_stCat&&cats.indexOf(_stCat)===-1)_stCat='';
   var h='<div class="page-header flex-between">'
     +'<div><div class="page-title">🍪 Stock</div><div class="page-sub">Luna and everything we sell. Type how many you have, then press Save.</div></div>'
-    +'<div style="display:flex;gap:10px;align-items:center;"><button class="btn btn-outline" onclick="stReload()">↻ Refresh</button>'
+    +'<div style="display:flex;gap:10px;align-items:center;"><button class="btn btn-outline" onclick="showPage(\'lunasales\',document.querySelector(\'.nav-item[data-page=lunasales]\'))">📈 Luna sales</button><button class="btn btn-outline" onclick="stReload()">↻ Refresh</button>'
     +'<button class="btn btn-primary" id="st-save-btn" onclick="stSaveAll()" disabled>💾 Save changes</button></div></div>';
   h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">'
     +'<button type="button" class="btn '+(_stCat===''?'btn-primary':'btn-outline')+' btn-sm" onclick="stSelCat(\'\')">All</button>'
@@ -18903,6 +18903,274 @@ showPage=function(id,btn){
   if(id==='stock'){
     try{stRender();}catch(e){console.warn(e);}
     stLoadFresh().then(function(ok){if(!ok)return;try{refreshMenusAfterProductChange();var pg=document.getElementById('page-stock');if(pg&&pg.classList.contains('active')&&!document.querySelector('#st-root tr[data-st-id][style*="background"]'))stRender();}catch(e){console.warn(e);}});
+  }
+  return r;
+};
+
+// ============================================================
+// LUNA SALES (21 Dec 2026) — every Luna box sold, when and to whom,
+// plus totals: sold, money taken, left now, and total had (sold + left).
+// Sales are read from the records the app already keeps:
+//   • drinkOrders  — guest checkout tabs and the Drinks page
+//   • academyTabs  — academy day tabs (the matching paid order is skipped so
+//                    nothing is counted twice; collection orders are skipped too)
+// A line counts as Luna when its productId is a product with subcategory 'luna'.
+// The buyer name can be changed here; it is written back to that sale record
+// (order.client, or academyTab.lunaBuyer) and to the audit log.
+// Deliveries (boxes received) are logged in spaceco_kv 'lunaDeliveries' and
+// raise the stock by the same amount; deleting one takes it back off.
+// ============================================================
+AUDIT_LABELS.luna_buyer_renamed='Luna buyer name changed';
+AUDIT_LABELS.luna_delivery_added='Luna delivery added';
+AUDIT_LABELS.luna_delivery_removed='Luna delivery removed';
+if(MG_LISTS.indexOf('lunaDeliveries')===-1)MG_LISTS.push('lunaDeliveries');
+var _lr={from:'',to:'',item:'',edit:null,showAll:false,busy:false};
+var LR_LIMIT=60;
+function lrProducts(){
+  var m={};(products||[]).forEach(function(p){if(p&&p.subcategory==='luna')m[String(p.id)]=p;});return m;
+}
+// Time of the sale from the record id (ids are made from the clock when the sale is saved).
+function lrStamp(id){
+  var n=typeof id==='number'?id:parseInt(String(id).replace(/^[a-z]+_/,''),10);
+  if(!(n>1.6e12&&n<4e12))return null;
+  return new Date(n);
+}
+function lrTimeStr(d){if(!d)return '';var h=d.getHours(),m=String(d.getMinutes()).padStart(2,'0');return (h%12||12)+':'+m+(h<12?' AM':' PM');}
+function lrSales(){
+  var pm=lrProducts(),out=[];
+  (loadData('drinkOrders',[])||[]).forEach(function(o){
+    if(!o||!Array.isArray(o.items))return;
+    if(o.academyTabId||o.academyTabIds)return; // counted from the academy tab itself
+    o.items.forEach(function(it,i){
+      if(!it||it.productId==null)return;var p=pm[String(it.productId)];if(!p||!(+it.qty>0))return;
+      out.push({key:'o:'+o.id+':'+i,src:'order',recId:o.id,date:o.date||'',at:lrStamp(o.id),productId:String(p.id),item:p.display_name||it.name,
+        qty:+it.qty,price:+it.price||0,total:+it.total||((+it.qty)*(+it.price||0)),buyer:o.client||'Walk-in',
+        where:('created_by' in o)?'Drinks page':'Checkout',cashier:o.cashier||''});
+    });
+  });
+  (loadData('academyTabs',[])||[]).forEach(function(t){
+    if(!t||!Array.isArray(t.items))return;
+    t.items.forEach(function(it,i){
+      if(!it||it.productId==null)return;var p=pm[String(it.productId)];if(!p||!(+it.qty>0))return;
+      out.push({key:'t:'+t.id+':'+i,src:'tab',recId:t.id,date:t.date||'',at:lrStamp(t.id),productId:String(p.id),item:p.display_name||it.name,
+        qty:+it.qty,price:+it.price||0,total:+it.total||((+it.qty)*(+it.price||0)),buyer:t.lunaBuyer||t.academyName||'Academy',
+        where:'Academy'+(t.status==='owed'?' (on balance)':''),cashier:t.cashier||''});
+    });
+  });
+  out.sort(function(a,b){var x=(b.date||'').localeCompare(a.date||'');if(x)return x;return (b.at?b.at.getTime():0)-(a.at?a.at.getTime():0);});
+  return out;
+}
+function lrDeliveries(){return (loadData('lunaDeliveries',[])||[]).filter(function(d){return d&&d.productId!=null;});}
+function lrInRange(date){return (!_lr.from||date>=_lr.from)&&(!_lr.to||date<=_lr.to);}
+function lrMonth(off){var d=new Date();d.setDate(1);d.setMonth(d.getMonth()+off);var y=d.getFullYear(),m=d.getMonth();
+  var f=y+'-'+String(m+1).padStart(2,'0')+'-01',last=new Date(y,m+1,0).getDate();return [f,y+'-'+String(m+1).padStart(2,'0')+'-'+String(last).padStart(2,'0')];}
+function lrSetRange(kind){
+  if(kind==='all'){_lr.from='';_lr.to='';}
+  else if(kind==='today'){_lr.from=_lr.to=today();}
+  else if(kind==='month'){var r=lrMonth(0);_lr.from=r[0];_lr.to=r[1];}
+  else if(kind==='last'){var r2=lrMonth(-1);_lr.from=r2[0];_lr.to=r2[1];}
+  _lr.showAll=false;lrRender();
+}
+function lrSetDates(){_lr.from=document.getElementById('lr-from').value||'';_lr.to=document.getElementById('lr-to').value||'';_lr.showAll=false;lrRender();}
+function lrSetItem(v){_lr.item=v||'';_lr.showAll=false;lrRender();}
+function lrStats(){
+  var pm=lrProducts(),sales=lrSales(),dels=lrDeliveries(),rows={};
+  Object.keys(pm).forEach(function(id){var p=pm[id];rows[id]={p:p,sold:0,money:0,soldAll:0,got:0,left:Math.max(0,+p.stock_quantity||0)};});
+  sales.forEach(function(s){var r=rows[s.productId];if(!r)return;r.soldAll+=s.qty;if(lrInRange(s.date)){r.sold+=s.qty;r.money+=s.total;}});
+  dels.forEach(function(d){var r=rows[String(d.productId)];if(r&&lrInRange(d.date||''))r.got+=(+d.qty||0);});
+  var list=Object.keys(rows).map(function(k){return rows[k];}).filter(function(r){return r.p.is_active!==false||r.soldAll>0;});
+  list.sort(function(a,b){return String(a.p.display_name).localeCompare(String(b.p.display_name));});
+  var tot={sold:0,money:0,soldAll:0,got:0,left:0};
+  list.forEach(function(r){tot.sold+=r.sold;tot.money+=r.money;tot.soldAll+=r.soldAll;tot.got+=r.got;tot.left+=r.left;});
+  return {list:list,tot:tot,sales:sales,dels:dels};
+}
+function lrFmtMoney(n){return (Math.round(n*100)/100).toLocaleString('en-US')+' LE';}
+function lrRangeLabel(){
+  if(!_lr.from&&!_lr.to)return 'All time';
+  if(_lr.from&&_lr.from===_lr.to)return formatDate(_lr.from);
+  return (_lr.from?formatDate(_lr.from):'start')+' to '+(_lr.to?formatDate(_lr.to):'today');
+}
+function lrRender(){
+  var root=document.getElementById('lr-root');if(!root)return;
+  var st=lrStats(),t=st.tot,filtered=!!(_lr.from||_lr.to);
+  var isOn=function(k){
+    if(k==='all')return !_lr.from&&!_lr.to;
+    if(k==='today')return _lr.from===today()&&_lr.to===today();
+    var r=lrMonth(k==='month'?0:-1);return _lr.from===r[0]&&_lr.to===r[1];
+  };
+  var qb=function(k,l){return '<button type="button" class="btn '+(isOn(k)?'btn-primary':'btn-outline')+' btn-sm" onclick="lrSetRange(\''+k+'\')">'+l+'</button>';};
+  var h='<div class="page-header flex-between">'
+    +'<div><div class="page-title">📈 Luna sales</div><div class="page-sub">Every Luna box sold, when and to whom. Totals for what you had, sold and have left.</div></div>'
+    +'<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><button class="btn btn-outline" onclick="lrReload()">↻ Refresh</button>'
+    +'<button class="btn btn-outline" onclick="lrCsv()">⬇ Download</button></div></div>';
+  h+='<div class="card mb-16"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">'
+    +qb('all','All time')+qb('today','Today')+qb('month','This month')+qb('last','Last month')
+    +'<span style="margin-left:6px;font-size:13px;color:var(--text3);">From</span><input type="date" id="lr-from" value="'+acEsc(_lr.from)+'" onchange="lrSetDates()" style="width:auto;">'
+    +'<span style="font-size:13px;color:var(--text3);">to</span><input type="date" id="lr-to" value="'+acEsc(_lr.to)+'" onchange="lrSetDates()" style="width:auto;">'
+    +'</div>'
+    +(filtered?'<div style="font-size:12px;color:var(--text3);margin-top:8px;">Sold, money and received are for '+acEsc(lrRangeLabel())+'. Left now and total had are for all time.</div>':'')
+    +'</div>';
+  var tile=function(l,v,sub){return '<div class="card" style="flex:1;min-width:150px;margin:0;"><div style="font-size:12px;color:var(--text3);">'+l+'</div><div style="font-size:26px;font-weight:700;margin-top:4px;">'+v+'</div>'+(sub?'<div style="font-size:12px;color:var(--text3);margin-top:2px;">'+sub+'</div>':'')+'</div>';};
+  h+='<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px;">'
+    +tile('Total had',(t.soldAll+t.left)+' units','sold + left now')
+    +tile('Sold',t.sold+' units',filtered?acEsc(lrRangeLabel()):'all time')
+    +tile('Left now',t.left+' units','in stock')
+    +tile('Money from Luna',lrFmtMoney(t.money),filtered?acEsc(lrRangeLabel()):'all time')
+    +'</div>';
+  // per item
+  h+='<div class="card mb-16"><div class="card-title">By item</div>';
+  if(!st.list.length){
+    h+='<div style="font-size:13px;color:var(--text3);">No Luna items yet. Add them on the Stock (Luna) page.</div>';
+  }else{
+    h+='<div class="table-wrap"><table><thead><tr><th>Item</th><th>Price</th><th>Sold</th><th>Money</th><th>Received</th><th>Left now</th><th>Total had</th></tr></thead><tbody>'
+      +st.list.map(function(r){var low=stIsLow(r.p);
+        return '<tr><td>'+(r.p.emoji?acEsc(r.p.emoji)+' ':'')+acEsc(r.p.display_name)+(r.p.is_active===false?' <span style="font-size:11px;color:var(--text3);">(removed)</span>':'')+'</td>'
+          +'<td>'+(+r.p.sale_price||0)+' LE</td><td><strong>'+r.sold+'</strong></td><td>'+lrFmtMoney(r.money)+'</td><td>'+(r.got||'—')+'</td>'
+          +'<td>'+r.left+(low?' <span class="badge badge-red">Low</span>':'')+'</td><td>'+(r.soldAll+r.left)+'</td></tr>';}).join('')
+      +'<tr style="font-weight:700;border-top:2px solid var(--border);"><td>Total</td><td></td><td>'+t.sold+'</td><td>'+lrFmtMoney(t.money)+'</td><td>'+(t.got||'—')+'</td><td>'+t.left+'</td><td>'+(t.soldAll+t.left)+'</td></tr>'
+      +'</tbody></table></div>'
+      +'<div style="font-size:12px;color:var(--text3);margin-top:8px;">Total had = all boxes sold so far + boxes left now. Received counts the deliveries you log below.</div>';
+  }
+  h+='</div>';
+  // sales lines
+  var lines=st.sales.filter(function(s){return lrInRange(s.date)&&(!_lr.item||s.productId===_lr.item);});
+  var shown=_lr.showAll?lines:lines.slice(0,LR_LIMIT);
+  h+='<div class="card mb-16"><div class="card-title flex-between"><span>Sales ('+lines.length+')</span>'
+    +'<select onchange="lrSetItem(this.value)" style="width:auto;font-size:13px;"><option value="">All Luna items</option>'
+    +st.list.map(function(r){var id=String(r.p.id);return '<option value="'+acEsc(id)+'"'+(_lr.item===id?' selected':'')+'>'+acEsc(r.p.display_name)+'</option>';}).join('')
+    +'</select></div>';
+  if(!lines.length){
+    h+='<div style="font-size:13px;color:var(--text3);">No Luna sales '+(filtered?'for these dates':'yet')+'.</div>';
+  }else{
+    h+='<div class="table-wrap"><table><thead><tr><th>When</th><th>Item</th><th>Qty</th><th>Total</th><th>Buyer</th><th>Where</th><th>Cashier</th></tr></thead><tbody>'
+      +shown.map(function(s){
+        var ed=_lr.edit===s.key;
+        var buyer=ed?'<div style="display:flex;gap:6px;align-items:center;"><input type="text" id="lr-edit-name" value="'+acEsc(s.buyer)+'" style="min-width:140px;" onkeydown="if(event.key===\'Enter\')lrSaveBuyer();if(event.key===\'Escape\')lrCancelEdit();">'
+            +'<button class="btn btn-primary btn-sm" onclick="lrSaveBuyer()">Save</button><button class="btn btn-outline btn-sm" onclick="lrCancelEdit()">Cancel</button></div>'
+          :acEsc(s.buyer)+' <button type="button" class="btn btn-outline btn-sm" style="padding:2px 7px;margin-left:4px;" title="Change the buyer name" onclick="lrEdit(\''+acEsc(s.key)+'\')">✏️</button>';
+        return '<tr><td>'+formatDate(s.date)+(s.at?'<div style="font-size:11px;color:var(--text3);">'+lrTimeStr(s.at)+'</div>':'')+'</td>'
+          +'<td>'+acEsc(s.item)+'</td><td>'+s.qty+'</td><td>'+lrFmtMoney(s.total)+'</td><td>'+buyer+'</td>'
+          +'<td style="font-size:12px;">'+acEsc(s.where)+'</td><td style="font-size:12px;">'+acEsc(s.cashier)+'</td></tr>';}).join('')
+      +(lines.length>LR_LIMIT?'<tr><td colspan="7" style="text-align:center;padding:8px;cursor:pointer;color:var(--accent);font-size:12px;" onclick="_lr.showAll=!_lr.showAll;lrRender();">'+(_lr.showAll?'▲ Show less':'▼ Show all ('+(lines.length-LR_LIMIT)+' more)')+'</td></tr>':'')
+      +'</tbody></table></div>';
+  }
+  h+='</div>';
+  // deliveries
+  var dels=st.dels.filter(function(d){return lrInRange(d.date||'')&&(!_lr.item||String(d.productId)===_lr.item);}).slice().sort(function(a,b){return String(b.date||'').localeCompare(String(a.date||''))||String(b.id).localeCompare(String(a.id));});
+  var pm=lrProducts();
+  h+='<div class="card mb-16"><div class="card-title">📦 Deliveries received</div>'
+    +'<div style="font-size:13px;color:var(--text2);margin-bottom:10px;">When Luna boxes arrive, log them here. The stock goes up by the same number.</div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">'
+    +'<select id="lr-d-item" style="flex:1;min-width:180px;"><option value="">Pick a Luna item</option>'
+    +st.list.filter(function(r){return r.p.is_active!==false;}).map(function(r){return '<option value="'+acEsc(String(r.p.id))+'">'+acEsc(r.p.display_name)+'</option>';}).join('')+'</select>'
+    +'<input type="number" id="lr-d-qty" min="1" step="1" placeholder="How many" style="width:110px;">'
+    +'<input type="date" id="lr-d-date" value="'+today()+'" style="width:auto;">'
+    +'<input type="text" id="lr-d-note" placeholder="Note (optional)" style="flex:1;min-width:140px;">'
+    +'<button class="btn btn-amber btn-sm" id="lr-d-btn" onclick="lrAddDelivery()">+ Add delivery</button></div>';
+  if(!dels.length){
+    h+='<div style="font-size:13px;color:var(--text3);">No deliveries logged '+(filtered?'for these dates':'yet')+'.</div>';
+  }else{
+    h+='<div class="table-wrap"><table><thead><tr><th>Date</th><th>Item</th><th>Qty</th><th>Note</th><th>By</th>'+(isAdmin?'<th></th>':'')+'</tr></thead><tbody>'
+      +dels.map(function(d){var p=pm[String(d.productId)];
+        return '<tr><td>'+formatDate(d.date)+'</td><td>'+acEsc(p?p.display_name:d.name)+'</td><td>'+(+d.qty||0)+'</td><td>'+acEsc(d.note||'')+'</td><td style="font-size:12px;">'+acEsc(d.by||'')+'</td>'
+          +(isAdmin?'<td><button class="btn btn-outline btn-sm" title="Delete this delivery (the stock goes back down)" onclick="lrDelDelivery(\''+acEsc(String(d.id))+'\')">🗑</button></td>':'')+'</tr>';}).join('')
+      +'</tbody></table></div>';
+  }
+  h+='</div>';
+  root.innerHTML=h;
+  if(_lr.edit){var inp=document.getElementById('lr-edit-name');if(inp){inp.focus();inp.select();}}
+}
+function lrEdit(key){_lr.edit=key;lrRender();}
+function lrCancelEdit(){_lr.edit=null;lrRender();}
+function lrSaveBuyer(){
+  var key=_lr.edit;if(!key)return;
+  var inp=document.getElementById('lr-edit-name');var name=(inp&&inp.value||'').trim();
+  if(!name){showToast('Please type the buyer name',true);return;}
+  var parts=key.split(':'),src=parts[0],rid=parts.slice(1,-1).join(':');
+  var old='',what='';
+  if(src==='o'){
+    var list=loadData('drinkOrders',[]),o=list.find(function(x){return x&&String(x.id)===rid;});
+    if(!o){showToast('This sale is no longer there. Press Refresh.',true);return;}
+    old=o.client||'Walk-in';if(old===name){lrCancelEdit();return;}
+    o.client=name;drinkOrders=list;saveData('drinkOrders',list);
+    what=formatDate(o.date)+' · '+(o.items||[]).map(function(i){return i.name+' × '+i.qty;}).join(', ');
+    try{renderDrinkOrders();}catch(e){}
+    try{auditLog('luna_buyer_renamed',old+' → '+name+' ('+what+')',{orderId:o.id,before:old,after:name});}catch(e){}
+  }else{
+    var tl=adTabs(),t=tl.find(function(x){return x&&String(x.id)===rid;});
+    if(!t){showToast('This sale is no longer there. Press Refresh.',true);return;}
+    old=t.lunaBuyer||t.academyName||'Academy';if(old===name){lrCancelEdit();return;}
+    t.lunaBuyer=name;adSaveTabs(tl);
+    what=formatDate(t.date)+' · '+(t.items||[]).map(function(i){return i.name+' × '+i.qty;}).join(', ');
+    try{auditLog('luna_buyer_renamed',old+' → '+name+' ('+what+')',{academyTabId:t.id,before:old,after:name});}catch(e){}
+  }
+  _lr.edit=null;lrRender();showToast('Buyer name saved ✓');
+}
+// Change the stock first; the delivery is only logged when the database took the new number.
+function lrStock(id,delta){
+  var run=_lsQueue.then(function(){return lsAdjust(id,delta);});
+  _lsQueue=run.then(function(){},function(){});
+  return run.catch(function(){return false;});
+}
+async function lrAddDelivery(){
+  if(_lr.busy)return;
+  var id=document.getElementById('lr-d-item').value,qty=stInt(document.getElementById('lr-d-qty').value);
+  var date=document.getElementById('lr-d-date').value||today(),note=(document.getElementById('lr-d-note').value||'').trim();
+  var p=lrProducts()[id];
+  if(!p){showToast('Please pick the Luna item',true);return;}
+  if(qty===null||qty<1){showToast('Please type how many boxes arrived',true);return;}
+  _lr.busy=true;var btn=document.getElementById('lr-d-btn');if(btn){btn.disabled=true;btn.textContent='Saving…';}
+  var ok=await lrStock(p.id,qty);
+  _lr.busy=false;
+  if(!ok){if(btn){btn.disabled=false;btn.textContent='+ Add delivery';}showToast('Not saved: the stock could not be updated (no connection?). Please try again.',true);return;}
+  var rec={id:'ld_'+Date.now(),date:date,productId:p.id,name:p.display_name,qty:qty,note:note,by:currentStaffName||'',at:new Date().toISOString()};
+  var list=loadData('lunaDeliveries',[]).slice();list.push(rec);saveData('lunaDeliveries',list);
+  try{auditLog('luna_delivery_added',p.display_name+': received '+qty+' on '+formatDate(date)+(note?' ('+note+')':''),{productId:p.id,qty:qty,deliveryId:rec.id});}catch(e){}
+  lrRender();showToast(qty+' × '+p.display_name+' added to stock ✓');
+}
+async function lrDelDelivery(did){
+  if(!isAdmin||_lr.busy)return;
+  var d=loadData('lunaDeliveries',[]).find(function(x){return String(x.id)===String(did);});if(!d)return;
+  if(!confirm('Delete this delivery?\n\n'+d.name+' × '+d.qty+' on '+formatDate(d.date)+'\n\nThe stock goes down by '+d.qty+'.'))return;
+  _lr.busy=true;var ok=await lrStock(d.productId,-(+d.qty||0));_lr.busy=false;
+  if(!ok){showToast('Not deleted: the stock could not be updated (no connection?). Please try again.',true);return;}
+  var list=loadData('lunaDeliveries',[]).filter(function(x){return String(x.id)!==String(did);});saveData('lunaDeliveries',list);
+  try{auditLog('luna_delivery_removed',d.name+': delivery of '+d.qty+' on '+formatDate(d.date)+' deleted',{productId:d.productId,qty:d.qty,deliveryId:d.id});}catch(e){}
+  lrRender();showToast('Delivery deleted');
+}
+function lrCsv(){
+  var st=lrStats(),rows=[['Luna sales',lrRangeLabel()],[],['Date','Time','Item','Qty','Price','Total','Buyer','Where','Cashier']];
+  st.sales.filter(function(s){return lrInRange(s.date)&&(!_lr.item||s.productId===_lr.item);}).forEach(function(s){rows.push([s.date,lrTimeStr(s.at),s.item,s.qty,s.price,s.total,s.buyer,s.where,s.cashier]);});
+  rows.push([]);rows.push(['Item','Sold','Money','Received','Left now','Total had']);
+  st.list.forEach(function(r){rows.push([r.p.display_name,r.sold,r.money,r.got,r.left,r.soldAll+r.left]);});
+  rows.push(['Total',st.tot.sold,st.tot.money,st.tot.got,st.tot.left,st.tot.soldAll+st.tot.left]);
+  downloadCSV(rows,'luna_sales_'+(_lr.from||'start')+'_to_'+(_lr.to||today())+'.csv');
+}
+async function lrReload(){
+  _lr.edit=null;
+  var ok=await stLoadFresh();
+  try{await Promise.all(['drinkOrders','academyTabs','lunaDeliveries'].map(function(k){return mgRefreshFromServer(k);}));}catch(e){}
+  try{refreshMenusAfterProductChange();}catch(e){}
+  lrRender();if(!ok)showToast('Could not load the latest numbers (no connection?)',true);
+}
+(function(){
+  if(!document.getElementById('page-lunasales')){
+    var p=document.createElement('div');p.id='page-lunasales';p.className='page';p.innerHTML='<div id="lr-root"></div>';
+    var ref=document.getElementById('page-stock');if(ref&&ref.parentNode)ref.parentNode.insertBefore(p,ref.nextSibling);
+  }
+  if(!document.querySelector('.nav-item[data-page="lunasales"]')){
+    var sec=document.querySelector('.nav-item[data-page="stock"]');
+    if(sec){var b=document.createElement('button');b.className='nav-item';b.setAttribute('data-page','lunasales');b.innerHTML='<span class="nav-icon">📈</span> Luna sales';
+      b.onclick=function(){showPage('lunasales',this);};sec.parentNode.insertBefore(b,sec.nextSibling);}
+  }
+})();
+var _lrPrevShowPage=showPage;
+showPage=function(id,btn){
+  var r=_lrPrevShowPage.apply(this,arguments);
+  if(id==='lunasales'){
+    _lr.edit=null;
+    try{lrRender();}catch(e){console.warn(e);document.getElementById('lr-root').innerHTML='<div class="alert alert-danger">This page could not be built: '+acEsc(e.message)+'</div>';}
+    lrReload().catch(function(e){console.warn(e);});
   }
   return r;
 };
