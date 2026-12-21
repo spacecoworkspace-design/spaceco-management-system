@@ -15560,6 +15560,247 @@ openEditClient=function(pid){
 };
 
 // ============================================================
+// FIX A CLIENT'S NAME (21 Dec 2026)
+// ✏️ next to the name in Active Sessions (Guest Check-in page), in the
+// Checkout window and in the Client Log.
+//  • A guest inside now: changes that check-in (and their locker booking).
+//    Tick "Also change it in the Client Log" to fix their saved client too.
+//  • A client in the Client Log: changes the client, all their visits, their
+//    drinks orders on those visits' days, their locker bookings, and their
+//    check-in if they are inside now under the same name.
+// Every change is written to the Activity Log. Each changed record gets
+// _nameAt, so another device's save keeps the newer name instead of putting
+// the old one back (see the mgMergeInto wrapper below).
+// ============================================================
+AUDIT_LABELS.name_changed='Client name changed';
+function nmEsc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function nmNow(){return new Date().toISOString();}
+function nmLast10(x){return String(x||'').replace(/\D/g,'').slice(-10);}
+function nmLockers(){return (typeof lockerBookings!=='undefined'&&Array.isArray(lockerBookings))?lockerBookings:null;}
+
+// the small "Change name" window (made once, on first use)
+function nmEnsureModal(){
+  if(document.getElementById('nm-modal'))return;
+  var d=document.createElement('div');
+  d.className='modal-overlay';d.id='nm-modal';
+  d.innerHTML='<div class="modal" style="width:420px;">'
+    +'<div class="modal-header"><div class="modal-title">✏️ Change guest name</div><button class="close-btn" onclick="closeModal(\'nm-modal\')">✕</button></div>'
+    +'<div class="form-group"><label>Name</label><input type="text" id="nm-name" placeholder="Full name" autocomplete="off" onkeydown="if(event.key===\'Enter\')nmSaveSession();"></div>'
+    +'<div id="nm-was" style="font-size:12px;color:var(--text3);margin:-6px 0 12px;"></div>'
+    +'<label id="nm-also-row" style="display:none;align-items:flex-start;gap:8px;font-size:13px;margin-bottom:14px;cursor:pointer;"><input type="checkbox" id="nm-also" style="width:auto;margin-top:2px;"><span id="nm-also-text"></span></label>'
+    +'<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:8px;">'
+    +'<button class="btn btn-outline" onclick="closeModal(\'nm-modal\')">Cancel</button>'
+    +'<button class="btn btn-primary" onclick="nmSaveSession()">💾 Save</button></div></div>';
+  document.body.appendChild(d);
+}
+
+var _nmSid=null,_nmPid=null;
+function nmOpenSession(sid){
+  activeSessions=loadData('activeSessions',[]);
+  var s=activeSessions.find(function(x){return x.id===sid;});
+  if(!s){showToast('This guest is not inside any more',true);return;}
+  if(s.academyDay){showToast('This is an academy day: change the academy\'s name on its page',true);return;}
+  nmEnsureModal();
+  _nmSid=sid;
+  var p=null;try{p=clProfileForSession(s);}catch(e){}
+  _nmPid=p?p.id:null;
+  document.getElementById('nm-name').value=s.name||'';
+  document.getElementById('nm-was').textContent='Now: '+(s.name||'-')+(s.phone?' · '+s.phone:'');
+  var row=document.getElementById('nm-also-row'),cb=document.getElementById('nm-also');
+  cb.checked=false;
+  if(p){
+    var n=clVisitCount(p.id);
+    document.getElementById('nm-also-text').innerHTML='Also change it in the Client Log<br><span style="color:var(--text3);font-size:12px;">Saved there as “'+nmEsc(p.name)+'”'+(p.phone?' · '+nmEsc(p.phone):'')+' · '+n+' visit'+(n===1?'':'s')+'. Leave this off if the guest was matched to the wrong client.</span>';
+    row.style.display='flex';
+  }else row.style.display='none';
+  openModal('nm-modal');
+  setTimeout(function(){var i=document.getElementById('nm-name');if(i){i.focus();i.select();}},50);
+}
+
+function nmSaveSession(){
+  var nn=(document.getElementById('nm-name').value||'').trim().replace(/\s+/g,' ');
+  if(!nn){showToast('Please enter the name',true);return;}
+  activeSessions=loadData('activeSessions',[]);
+  var s=activeSessions.find(function(x){return x.id===_nmSid;});
+  if(!s){closeModal('nm-modal');showToast('This guest is not inside any more',true);return;}
+  var also=!!(_nmPid&&document.getElementById('nm-also').checked);
+  var old=s.name;
+  if(old===nn&&!also){closeModal('nm-modal');return;}
+  var at=nmNow();
+  if(old!==nn){
+    s.name=nn;s._nameAt=at;
+    saveData('activeSessions',activeSessions);
+    // this guest's locker booking shows their name too
+    var lb=nmLockers();
+    if(lb){var ch=0;lb.forEach(function(b){if(b.sessionId===s.id&&b.name===old){b.name=nn;b._nameAt=at;ch++;}});if(ch)saveData('lockerBookings',lb);}
+  }
+  var res=null;
+  if(also)res=nmRenameProfile(_nmPid,nn,{skipSessionId:s.id});
+  auditLog('name_changed','Guest inside: “'+old+'” → “'+nn+'”'+(res?' · also in the Client Log (“'+res.old+'”, '+res.visits+' visit'+(res.visits===1?'':'s')+')':''),{sessionId:s.id,from:old,to:nn,profileId:res?_nmPid:null});
+  closeModal('nm-modal');
+  renderActiveSessions();
+  try{if(document.getElementById('dash-room-grid'))renderDashRoomGrid();}catch(e){}
+  nmRefreshCheckout(s.id);
+  showToast('Name changed to '+nn+(res?' (also in the Client Log)':'')+' ✓');
+}
+
+// The checkout window for this guest is open: show the new name, and look up
+// their package / loyalty card again (both go by name and phone).
+function nmRefreshCheckout(sid){
+  var m=document.getElementById('checkout-modal');
+  if(!m||!m.classList.contains('open')||_checkoutSessionId!==sid)return;
+  var s=loadData('activeSessions',[]).find(function(x){return x.id===sid;});if(!s)return;
+  var st=document.querySelector('#checkout-guest-info strong');if(st)st.textContent=s.name;
+  try{calcCheckoutTotal();}catch(e){}
+  try{rvxRenderCheckoutAreas();}catch(e){}
+  try{lyCheckoutBanner();}catch(e){}
+}
+
+// Rename a Client Log client and everything saved under their name.
+// Returns {old, visits, orders, sessions, lockers} or null if nothing to do.
+function nmRenameProfile(pid,nn,opt){
+  opt=opt||{};
+  var p=clientProfiles.find(function(x){return x.id===pid;});
+  if(!p)return null;
+  var old=opt.oldName!==undefined?opt.oldName:p.name;
+  var at=nmNow(),out={old:old,visits:0,orders:0,sessions:0,lockers:0};
+  if(p.name!==nn||opt.force){p.name=nn;p.normalizedName=normalizeStr(nn);}
+  p._nameAt=at;
+  // visits: remember each visit's old name + date, so their drinks orders follow
+  var keys={};
+  clients.forEach(function(c){
+    if(c.profileId!==pid)return;
+    var was=opt.visitNames&&opt.visitNames[c.id]!==undefined?opt.visitNames[c.id]:c.name;
+    keys[was+'|'+c.date]=1;
+    keys[old+'|'+c.date]=1;
+    if(c.name!==nn)c.name=nn;
+    c._nameAt=at;out.visits++;
+  });
+  saveData('clientProfiles',clientProfiles);
+  saveData('clients',clients);
+  // drinks orders saved at checkout carry the guest's name (the receipt finds them by name + day)
+  (drinkOrders||[]).forEach(function(o){
+    if(o.academyKey)return;
+    if(o.client!==nn&&keys[o.client+'|'+o.date]){o.client=nn;o._nameAt=at;out.orders++;}
+  });
+  if(out.orders)saveData('drinkOrders',drinkOrders);
+  // inside now under the old name
+  activeSessions=loadData('activeSessions',[]);
+  activeSessions.forEach(function(s){
+    if(s.academyDay||s.id===opt.skipSessionId||s.name!==old)return;
+    var q=null;try{q=clProfileForSession(s);}catch(e){}
+    if(q&&q.id!==pid)return;
+    if(!q){var d=nmLast10(s.phone);if(d.length>=7&&nmLast10(p.phone)!==d)return;}
+    s.name=nn;s._nameAt=at;out.sessions++;
+  });
+  if(out.sessions)saveData('activeSessions',activeSessions);
+  var lb=nmLockers();
+  if(lb){lb.forEach(function(b){if(b.profileId===pid&&b.name===old){b.name=nn;b._nameAt=at;out.lockers++;}});if(out.lockers)saveData('lockerBookings',lb);}
+  return out;
+}
+
+// Client Log ✏️ Edit: the name now reaches the drinks orders, lockers and a
+// guest inside now; asks first when another client already has that name;
+// written to the Activity Log.
+var _nmPrevSaveEditClient=saveEditClient;
+saveEditClient=function(){
+  var p=clientProfiles.find(function(x){return x.id===_editingClientId;});
+  if(!p)return _nmPrevSaveEditClient.apply(this,arguments);
+  var nn=(document.getElementById('ecl-name').value||'').trim().replace(/\s+/g,' ');
+  if(!nn)return _nmPrevSaveEditClient.apply(this,arguments);
+  document.getElementById('ecl-name').value=nn;
+  var old=p.name;
+  if(nn===old)return _nmPrevSaveEditClient.apply(this,arguments);
+  var norm=normalizeStr(nn);
+  var twin=clientProfiles.find(function(x){return x.id!==p.id&&(x.normalizedName||normalizeStr(x.name))===norm;});
+  if(twin&&!confirm('Another client is already called “'+twin.name+'”'+(twin.phone?' ('+twin.phone+')':'')+'.\n\nOK = keep them as two separate clients with the same name\nCancel = go back'))return;
+  // remember each visit's name before the edit renames them
+  var visitNames={};clients.forEach(function(c){if(c.profileId===p.id)visitNames[c.id]=c.name;});
+  var r=_nmPrevSaveEditClient.apply(this,arguments);
+  var res=nmRenameProfile(p.id,nn,{oldName:old,force:true,visitNames:visitNames});
+  if(res){
+    var bits=[res.visits+' visit'+(res.visits===1?'':'s')];
+    if(res.orders)bits.push(res.orders+' drinks order'+(res.orders===1?'':'s'));
+    if(res.sessions)bits.push('inside now');
+    if(res.lockers)bits.push(res.lockers+' locker booking'+(res.lockers===1?'':'s'));
+    auditLog('name_changed','Client Log: “'+old+'” → “'+nn+'” ('+bits.join(', ')+')',{profileId:p.id,from:old,to:nn});
+    if(res.sessions){try{renderActiveSessions();}catch(e){}}
+  }
+  return r;
+};
+
+// ✏️ right next to the name
+function nmPen(onclick,title){
+  return '<button type="button" class="nm-pen" title="'+title+'" onclick="event.stopPropagation();'+onclick+'" style="background:none;border:none;cursor:pointer;padding:0 4px;margin-left:4px;font-size:13px;opacity:.65;vertical-align:middle;">✏️</button>';
+}
+var _nmPrevRenderActive=renderActiveSessions;
+renderActiveSessions=function(){
+  var r=_nmPrevRenderActive.apply(this,arguments);
+  try{
+    var list=loadData('activeSessions',[]);
+    document.querySelectorAll('#active-sessions-list button[onclick^="openCancelCheckinModal("]').forEach(function(b){
+      var m=/openCancelCheckinModal\((\d+)\)/.exec(b.getAttribute('onclick')||'');if(!m)return;
+      var sid=+m[1],s=list.find(function(x){return x.id===sid;});if(!s||s.academyDay)return;
+      var row=b.parentNode;if(!row||row.querySelector('.nm-pen'))return;
+      var nameEl=row.querySelector('div[style*="font-weight:600"]');if(!nameEl)return;
+      var first=nameEl.firstChild;
+      var pen=document.createElement('span');pen.innerHTML=nmPen('nmOpenSession('+sid+')','Change name');
+      nameEl.insertBefore(pen.firstChild,first&&first.nextSibling);
+    });
+  }catch(e){console.warn(e);}
+  return r;
+};
+var _nmPrevOpenCheckout=openCheckout;
+openCheckout=function(sessionId){
+  var r=_nmPrevOpenCheckout.apply(this,arguments);
+  try{
+    var s=loadData('activeSessions',[]).find(function(x){return x.id===sessionId;});
+    var st=document.querySelector('#checkout-guest-info strong');
+    if(s&&!s.academyDay&&st&&!st.parentNode.querySelector('.nm-pen'))st.insertAdjacentHTML('afterend',nmPen('nmOpenSession('+sessionId+')','Change name'));
+  }catch(e){console.warn(e);}
+  return r;
+};
+var _nmPrevRenderClients=renderClients;
+renderClients=function(){
+  var r=_nmPrevRenderClients.apply(this,arguments);
+  try{
+    document.querySelectorAll('#clients-tbody tr.profile-row').forEach(function(tr){
+      var m=/toggleSessions\('([^']+)'\)/.exec(tr.getAttribute('onclick')||'');if(!m)return;
+      var st=tr.querySelector('td strong');if(!st||st.parentNode.querySelector('.nm-pen'))return;
+      st.insertAdjacentHTML('afterend',nmPen('openEditClient(\''+m[1]+'\')','Change name, phone or notes'));
+    });
+  }catch(e){console.warn(e);}
+  return r;
+};
+
+// Saving on another device: a record on both sides keeps this device's copy,
+// except its name when the other copy's name was changed later.
+var _nmPrevMergeInto=mgMergeInto;
+mgMergeInto=function(key,local,remote){
+  var n=_nmPrevMergeInto.apply(this,arguments);
+  try{
+    if(!Array.isArray(local)||!Array.isArray(remote))return n;
+    var byId={};
+    remote.forEach(function(x){if(x&&x._nameAt){var k=mgIdOf(x);if(k!==null)byId[k]=x;}});
+    local.forEach(function(x){
+      var k=mgIdOf(x),y=k!==null?byId[k]:null;
+      if(!y||!(y._nameAt>(x._nameAt||'')))return;
+      ['name','normalizedName','client'].forEach(function(f){if(f in y)x[f]=y[f];});
+      x._nameAt=y._nameAt;n++;
+    });
+  }catch(e){console.warn(e);}
+  return n;
+};
+if(typeof mgAfterMerge==='function'){
+  var _nmPrevAfterMerge=mgAfterMerge;
+  mgAfterMerge=function(key){
+    var r=_nmPrevAfterMerge.apply(this,arguments);
+    try{if(key==='activeSessions'){var m=document.getElementById('checkout-modal');if(m&&m.classList.contains('open'))nmRefreshCheckout(_checkoutSessionId);}}catch(e){}
+    return r;
+  };
+}
+
+// ============================================================
 // ALL ACADEMIES page (admin)
 // Money: academy / package lines in Shift Payments (Shared Space packages
 // and lockers are not academy money). Each line is linked to its academy by
