@@ -8819,6 +8819,42 @@ function deleteReservation(id){
 // displayed (window._resSearchMatches, set by renderResSearch on every
 // render), same soft-delete-to-Recycle-Bin path as a single delete, just
 // looped, with one confirm covering the whole batch instead of one per row.
+// Pick-and-delete for the search panel: tick the rows to remove (or "select all"),
+// then one confirm moves just those to the Recycle Bin. Lets staff clear a client's
+// old sessions without touching the new ones, and without deleting one by one.
+window._resSearchSel=window._resSearchSel||{};
+function resBookedAt(r){var m=/(\d{13})/.exec((r&&r.id)||'');return m?new Date(+m[1]):null;}
+function resSearchSelCount(){var n=0;(window._resSearchMatches||[]).forEach(function(r){if(window._resSearchSel[r.id])n++;});return n;}
+function resSearchToggle(id,on){if(on)window._resSearchSel[id]=true;else delete window._resSearchSel[id];resSearchSelUpdate();}
+function resSearchToggleAll(on){(window._resSearchMatches||[]).forEach(function(r){if(on)window._resSearchSel[r.id]=true;else delete window._resSearchSel[r.id];});
+  document.querySelectorAll('.res-sel-box').forEach(function(b){b.checked=!!on;});resSearchSelUpdate();}
+function resSearchSelUpdate(){
+  var n=resSearchSelCount(),btn=document.getElementById('res-del-selected-btn');
+  if(btn){btn.disabled=!n;btn.style.opacity=n?'1':'0.5';btn.textContent='🗑 Delete selected ('+n+')';}
+  var all=document.getElementById('res-sel-all');var tot=(window._resSearchMatches||[]).length;
+  if(all){all.checked=n>0&&n===tot;all.indeterminate=n>0&&n<tot;}
+}
+function deleteSelectedResSearch(){
+  var picked=(window._resSearchMatches||[]).filter(function(r){return window._resSearchSel[r.id];});
+  if(!picked.length){showToast('Tick the reservations to delete first',true);return;}
+  document.getElementById('confirm-modal-msg').textContent='Delete the '+picked.length+' selected reservation'+(picked.length!==1?'s':'')+'? This moves them to the Recycle Bin (recoverable).';
+  document.getElementById('confirm-delete-btn').onclick=function(){
+    var ids=picked.map(function(r){return r.id;});
+    picked.forEach(function(r){
+      recycleBin.push({binId:'bin_'+Date.now()+'_'+Math.random().toString(36).substr(2,5),type:'reservation',deletedAt:new Date().toISOString(),data:r});
+    });
+    reservations=reservations.filter(function(r){return ids.indexOf(r.id)===-1;});
+    ids.forEach(function(id){delete window._resSearchSel[id];lkCancelForReservation(id);});
+    saveData('reservations',reservations);
+    saveData('recycleBin',recycleBin);
+    updateBinBadge();
+    closeModal('confirm-modal');
+    renderReservations();
+    showToast(picked.length+' reservation'+(picked.length!==1?'s':'')+' moved to Recycle Bin');
+  };
+  openModal('confirm-modal');
+}
+
 function deleteAllResSearchResults(){
   var matches=window._resSearchMatches||[];
   if(!matches.length){showToast('No results to delete',true);return;}
@@ -9621,10 +9657,15 @@ function renderResSearch(){
   var DAY_NAMES=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   var html='<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">'
     +'<span style="font-size:12px;color:var(--text3);">'+matches.length+' result'+(matches.length!==1?'s':'')+'</span>'
+    +'<span style="display:flex;gap:6px;flex-wrap:wrap;">'
+    +'<button class="btn btn-danger btn-sm" id="res-del-selected-btn" onclick="deleteSelectedResSearch()" title="Move only the ticked reservations to the Recycle Bin">🗑 Delete selected (0)</button>'
     +'<button class="btn btn-danger btn-sm" onclick="deleteAllResSearchResults()" title="Move all '+matches.length+' matching reservations to the Recycle Bin">🗑 Delete All ('+matches.length+')</button>'
-    +'</div>';
-  html+='<div class="table-wrap"><table><thead><tr><th>Date</th><th>Room</th><th>Client</th><th>Phone</th><th>From</th><th>To</th><th>Status</th><th>Cost</th><th>Notes</th><th></th></tr></thead><tbody>';
+    +'</span>'
+    +'</div>'
+    +'<div style="font-size:11px;color:var(--text3);margin-bottom:6px;">Tick the sessions to remove. "Booked" shows when each one was added, so older bookings are easy to spot.</div>';
+  html+='<div class="table-wrap"><table><thead><tr><th style="width:28px;"><input type="checkbox" id="res-sel-all" title="Select all" onclick="resSearchToggleAll(this.checked)"></th><th>Date</th><th>Room</th><th>Client</th><th>Phone</th><th>From</th><th>To</th><th>Status</th><th>Cost</th><th>Notes</th><th></th></tr></thead><tbody>';
   matches.forEach(function(r){
+    var bookedAt=resBookedAt(r);
     var status=r.status||'upcoming';
     var graceState=reservationGraceState(r);
     var statusBadge=status==='pending'?'<span class="badge" style="background:var(--amber-bg);color:var(--amber);">⏳ Pending</span>'
@@ -9635,7 +9676,8 @@ function renderResSearch(){
       :'<span class="badge" style="background:var(--bg3);color:var(--text3);">Upcoming</span>';
     var extLeft=GRACE_MAX_EXTENSIONS-(r.grace_extensions_used||0);
     var isPast=r.date<td;
-    html+='<tr'+(isPast?' style="opacity:0.75;"':'')+'><td>'+formatDate(r.date)+' <span style="color:var(--text3);font-size:11px;">('+DAY_NAMES[new Date(r.date).getDay()]+')</span></td>'
+    html+='<tr'+(isPast?' style="opacity:0.75;"':'')+'><td><input type="checkbox" class="res-sel-box"'+(window._resSearchSel[r.id]?' checked':'')+' onclick="resSearchToggle(\''+r.id+'\',this.checked)"></td><td>'+formatDate(r.date)+' <span style="color:var(--text3);font-size:11px;">('+DAY_NAMES[new Date(r.date).getDay()]+')</span>'
+      +(bookedAt?'<div style="color:var(--text3);font-size:10px;">Booked '+bookedAt.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})+'</div>':'')+'</td>'
       +'<td><span class="badge badge-purple">'+r.room+'</span></td>'
       +'<td><strong>'+r.client+'</strong></td>'
       +'<td style="font-size:12px;">'+(r.phone||'—')+'</td>'
@@ -9655,6 +9697,7 @@ function renderResSearch(){
   });
   html+='</tbody></table></div>';
   el.innerHTML=html;
+  resSearchSelUpdate();
 }
 
 // ============================================================
