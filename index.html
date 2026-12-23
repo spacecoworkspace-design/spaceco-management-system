@@ -1382,27 +1382,38 @@
   </div>
 </div>
 
-<!-- DOCUMENT SAFE PAGE — a place to upload rules/contracts/other papers
+<!-- DOCUMENT SAFE PAGE — a place to upload rules, forms and other papers
      once and print them anytime, instead of digging through folders. -->
 <div id="page-documents" class="page">
   <div class="page-header flex-between">
     <div>
       <div class="page-title">📁 Document Safe</div>
-      <div class="page-sub">Upload the rules paper, contracts, and other documents here — print any of them anytime</div>
+      <div class="page-sub">Upload the rules paper, forms and other documents here — print any of them anytime</div>
     </div>
     <div style="display:flex;gap:10px;align-items:center;">
       <select id="doc-filter-category" onchange="renderDocumentLibrary()" style="width:160px;">
         <option value="all">All Categories</option>
       </select>
+      <button class="btn btn-outline" id="doc-archive-toggle" onclick="toggleDocArchiveView()">📦 Archive</button>
       <button class="btn btn-primary" onclick="openUploadDocumentModal()">+ Upload Document</button>
     </div>
   </div>
 
+  <div class="card" style="margin-bottom:16px;">
+    <div class="card-title">🖨 SpaceCo papers (Arabic) — print blank</div>
+    <div style="font-size:12px;color:var(--text3);margin-bottom:10px;">To print one already filled in: open a locker booking (Lockers page) or an academy's renewal window.</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <button class="btn btn-outline" onclick="printLockerHandoverBlank()">🔐 نموذج استلام خزانة ومفتاح</button>
+      <button class="btn btn-outline" onclick="printAcademyBookingBlank()">🎓 طلب حجز قاعة بباقة ساعات + قواعد المكان</button>
+      <button class="btn btn-outline" onclick="printDinallizaRules()">🎨 قواعد غرفة الرسم (دينالليزا)</button>
+    </div>
+  </div>
+  <div id="doc-archive-note" style="display:none;font-size:12px;color:var(--text3);margin-bottom:10px;">📦 Archived papers: kept here, not in use. Press ♻ Restore to bring one back.</div>
   <div class="card">
     <div id="doc-empty" style="text-align:center;padding:48px 0;color:var(--text3);display:none;">
       <div style="font-size:36px;margin-bottom:12px;opacity:0.4;">📁</div>
       <div style="font-size:15px;font-weight:600;margin-bottom:6px;">No Documents Yet</div>
-      <div style="font-size:13px;">Upload the rules paper, a contract template, or anything else you'll want to print later.</div>
+      <div style="font-size:13px;">Upload the rules paper, a form, or anything else you'll want to print later.</div>
     </div>
     <div id="doc-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px;"></div>
   </div>
@@ -1700,7 +1711,7 @@
       <div class="page-sub">15 lockers — book by the hour, day or month, reserve ahead, and see who has which key</div>
     </div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-      <input type="text" id="lk-search" placeholder="Search renter, phone or locker…" style="width:230px;" oninput="renderLockerTable()">
+      <input type="text" id="lk-search" placeholder="Search name, phone or locker…" style="width:230px;" oninput="renderLockerTable()">
       <button class="btn btn-primary" onclick="openLockerBooking()">+ New Booking</button>
     </div>
   </div>
@@ -1734,7 +1745,7 @@
     </div>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Locker</th><th>Renter</th><th>From</th><th>To</th><th>Status</th><th>Money</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Locker</th><th>Booked by</th><th>From</th><th>To</th><th>Status</th><th>Money</th><th>Actions</th></tr></thead>
         <tbody id="lk-tbody"></tbody>
       </table>
     </div>
@@ -1926,8 +1937,8 @@
     <div style="background:var(--green-bg);border:1px solid rgba(46,201,126,0.3);border-radius:var(--radius-sm);padding:10px 14px;margin-bottom:14px;font-size:12px;color:var(--green);">✓ Session history is kept. The old package is archived and a new one starts.</div>
     <div style="display:flex;gap:10px;margin-bottom:14px;">
       <button class="btn btn-success btn-full" onclick="confirmRenew()">✓ Confirm Renewal</button>
-      <button class="btn btn-outline" onclick="printAcademyRenewalPaper(currentAcademy)" style="white-space:nowrap;">🖨 Print Paper</button>
-      <button class="btn btn-outline" onclick="exportAcademyRenewalWord(currentAcademy)" style="white-space:nowrap;">📄 Open in Word</button>
+      <button class="btn btn-outline" onclick="printAcademyBookingPaper(currentAcademy)" style="white-space:nowrap;">🖨 Print Paper</button>
+      <!-- The old bilingual paper (printAcademyRenewalPaper / exportAcademyRenewalWord) is retired: kept in the code, no button. -->
     </div>
     <div class="card" style="padding:14px;">
       <div class="card-title" style="margin-bottom:10px;">📎 Attachments (Printed Documents)</div>
@@ -2308,7 +2319,7 @@
       <label>Category</label>
       <select id="doc-category">
         <option value="Rules">Rules</option>
-        <option value="Contract">Contract</option>
+        <option value="Papers">Papers &amp; forms</option>
         <option value="Policy">Policy</option>
         <option value="Price List">Price List</option>
         <option value="Other">Other</option>
@@ -2442,11 +2453,11 @@
   </div>
 </div>
 
-<!-- LOCKER EDIT MODAL — fix a typo in the renter's details -->
+<!-- LOCKER EDIT MODAL — fix a typo in the booking's name/phone -->
 <div class="modal-overlay" id="locker-edit-modal">
   <div class="modal" style="width:440px;">
     <div class="modal-header"><div class="modal-title">✏️ Edit Booking Details</div><button class="close-btn" onclick="closeModal(&#39;locker-edit-modal&#39;)">✕</button></div>
-    <div class="form-group"><label>Renter name</label><input type="text" id="lke-name"></div>
+    <div class="form-group"><label>Name</label><input type="text" id="lke-name"></div>
     <div class="form-group"><label>Phone</label><input type="text" id="lke-phone"></div>
     <div class="form-group"><label>Notes</label><input type="text" id="lke-notes"></div>
     <button class="btn btn-primary btn-full" onclick="lkSaveEdit()">Save</button>
@@ -7303,22 +7314,30 @@ function printAcademyAttachment(key,i){
 }
 
 // ============================================================
-// DOCUMENT SAFE — upload rules/contracts/other papers once, print anytime.
+// DOCUMENT SAFE — upload rules, forms and other papers once, print anytime.
+// Files filed under the old category "Contract" show as "Papers & forms" (owner's rule: the word is not used).
 // Stored the same way academy attachments are (base64 in the synced JSON
 // blob) rather than a real file host, matching this app's existing pattern.
 // ============================================================
 function renderDocumentLibrary(){
   documentLibrary=loadData('documentLibrary',[]);
+  documentLibrary.forEach(function(d){if(d&&d.category==='Contract')d.category='Papers';});
   var filterEl=document.getElementById('doc-filter-category');
   if(filterEl){
     var cats=[];
     documentLibrary.forEach(function(d){if(cats.indexOf(d.category)===-1)cats.push(d.category);});
     var current=filterEl.value||'all';
-    filterEl.innerHTML='<option value="all">All Categories</option>'+cats.map(function(c){return '<option value="'+c+'">'+c+'</option>';}).join('');
+    filterEl.innerHTML='<option value="all">All Categories</option>'+cats.map(function(c){return '<option value="'+c+'">'+(c==='Papers'?'Papers &amp; forms':c)+'</option>';}).join('');
     filterEl.value=cats.indexOf(current)!==-1?current:'all';
   }
   var filterVal=filterEl?filterEl.value:'all';
   var filtered=filterVal==='all'?documentLibrary:documentLibrary.filter(function(d){return d.category===filterVal;});
+  // Archive: old papers are kept (not deleted) but hidden from the normal view.
+  filtered=filtered.filter(function(d){return docShowArchived?!!d.archived:!d.archived;});
+  var archBtn=document.getElementById('doc-archive-toggle');
+  if(archBtn){var nArch=documentLibrary.filter(function(d){return d&&d.archived;}).length;archBtn.textContent=docShowArchived?'← Back to documents':'📦 Archive ('+nArch+')';}
+  var archNote=document.getElementById('doc-archive-note');
+  if(archNote)archNote.style.display=docShowArchived?'':'none';
 
   var listEl=document.getElementById('doc-list');
   var emptyEl=document.getElementById('doc-empty');
@@ -7337,9 +7356,11 @@ function renderDocumentLibrary(){
     return '<div class="card" style="padding:14px;">'
       +'<div style="font-size:28px;margin-bottom:8px;">'+icon+'</div>'
       +'<div style="font-weight:600;font-size:14px;margin-bottom:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="'+d.name+'">'+d.name+'</div>'
-      +'<div style="font-size:11px;color:var(--text3);margin-bottom:10px;">'+d.category+' · '+dateStr+'</div>'
+      +'<div style="font-size:11px;color:var(--text3);margin-bottom:10px;">'+(d.category==='Papers'?'Papers &amp; forms':d.category)+' · '+dateStr+'</div>'
       +'<div style="display:flex;gap:8px;">'
       +'<button class="btn btn-outline btn-sm" onclick="printDocument(\''+d.id+'\')">🖨 Print</button>'
+      +(d.archived?'<button class="btn btn-outline btn-sm" onclick="archiveDocument(\''+d.id+'\',false)">♻ Restore</button>'
+        :'<button class="btn btn-outline btn-sm" title="Move to the archive (kept, can be restored)" onclick="archiveDocument(\''+d.id+'\',true)">📦</button>')
       +'<button class="btn btn-danger btn-sm" onclick="deleteDocument(\''+d.id+'\')">✕</button>'
       +'</div>'
       +'</div>';
@@ -7536,6 +7557,19 @@ async function printDocument(id){
   }
 }
 
+var docShowArchived=false;
+function toggleDocArchiveView(){docShowArchived=!docShowArchived;renderDocumentLibrary();}
+// Archive keeps the file in the Document Safe (no 30-day Recycle Bin limit); Restore brings it back.
+function archiveDocument(id,on){
+  documentLibrary=loadData('documentLibrary',[]);
+  var d=documentLibrary.find(function(x){return x.id===id;});
+  if(!d)return;
+  if(on){d.archived=true;d.archivedAt=new Date().toISOString();}
+  else{delete d.archived;delete d.archivedAt;}
+  saveData('documentLibrary',documentLibrary);
+  renderDocumentLibrary();
+  showToast(on?'"'+d.name+'" moved to the archive':'"'+d.name+'" restored');
+}
 function deleteDocument(id){
   documentLibrary=loadData('documentLibrary',[]);
   var d=documentLibrary.find(function(x){return x.id===id;});
@@ -7877,7 +7911,7 @@ function lkCreateBooking(p){
     createdAt:iso,createdBy:currentStaffName||'',
     sessionId:p.sessionId||null,reservationId:p.reservationId||null
   };
-  if(price>0)b.charges.push({id:'lc_'+Date.now(),amount:price,label:'Rental',at:iso});
+  if(price>0)b.charges.push({id:'lc_'+Date.now(),amount:price,label:'Booking',at:iso});
   lockerBookings.push(b);
   if(price>0&&method!=='unpaid')lkRecordPayment(b,price,method,p.cashier,p.payDate||today());
   saveData('lockerBookings',lockerBookings);
@@ -8016,7 +8050,7 @@ function renderLockerPrices(){
       +LOCKER_UNITS.map(function(u){var sp=lkSizePrice(d.size,u);return '<td>'+inp('lko-'+d.id+'-'+u,lkNum(o[u]),sp!==null?String(sp):'size price')+'</td>';}).join('')+'</tr>';
   });
   h+='</tbody></table></div>';
-  h+='<div style="font-size:12px;font-weight:600;color:var(--text2);margin:18px 0 8px;">Long-rental discount (monthly rentals only)</div>';
+  h+='<div style="font-size:12px;font-weight:600;color:var(--text2);margin:18px 0 8px;">Long-booking discount (monthly bookings only)</div>';
   h+='<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--text2);">'
     +[[3,'3 months or more'],[6,'6 months or more'],[12,'1 year (12 months)']].map(function(r){
       var v=lkNum((lockerConfig.discounts||{})[r[0]]);
@@ -8242,6 +8276,7 @@ function lkBookingCard(b,now){
   if(st==='reserved')acts.push(btn('✕ Cancel booking','lkCancelBooking(\''+b.id+'\')','btn-danger'));
   if(due>0&&st!=='cancelled')acts.push(btn('💰 Collect '+lkMoney(due),'lkOpenPay(\''+b.id+'\')'));
   if(st!=='cancelled')acts.push(btn('✏️ Edit','lkOpenEdit(\''+b.id+'\')'));
+  if(st!=='cancelled')acts.push(btn('🖨 Handover form','printLockerHandover(\''+b.id+'\')'));
   return '<div class="lk-card"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">'
     +'<div><strong>'+(b.renterType==='academy'?'🎓 ':'👤 ')+lkEsc(b.name)+'</strong>'+(b.phone?' <span style="font-size:12px;color:var(--text3);">'+lkEsc(b.phone)+'</span>':'')+'</div>'+lkBadge(st)+'</div>'
     +'<div style="font-size:12px;color:var(--text2);margin-top:6px;">'+lkFmt(b.start)+' → '+lkFmt(b.end)+' · '+b.qty+' '+lkUnitWord(b.unit,b.qty)+(b.returnedAt?' · returned '+lkFmt(b.returnedAt):'')+'</div>'
@@ -12610,6 +12645,279 @@ function lkTerm(lang){
   if(lang==='ar')return '• خدمة الخزانة الخاصة متاحة'+(min!==null?' بدءًا من '+min+' جنيه / شهر':' — اسأل الاستقبال');
   return '• Private locker service available'+(min!==null?' from '+min+' LE/month':' — ask the front desk');
 }
+
+// ============================================================
+// SPACECO PAPERS (Arabic) — the locker & key handover form and the academy
+// room booking request (+ place rules for clients, or Dinalliza's own Drawing
+// Room rules). Owner's rule: these papers never use the word
+// "contract" (عقد) and say they can't be used for a commercial register or a
+// tax card. Each prints blank (Document Safe) or filled from the app's records
+// (a locker booking, or the academy renewal window).
+// ============================================================
+var SCP_ROOMS_AR={'Room 4 Persons (1)':'غرفة 4 أشخاص (1)','Room 4 Persons (2)':'غرفة 4 أشخاص (2)','Room 6 Persons':'غرفة 6 أشخاص','Room 8 Persons':'غرفة 8 أشخاص','Class Room':'قاعة المحاضرات','Drawing Room':'غرفة الرسم','Shared Space':'المساحة المشتركة'};
+var SCP_DAYS_AR=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+function scpEsc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function scpPad(n){return String(n).padStart(2,'0');}
+function scpDate(s){ // 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:MM' -> '23/12/2026'
+  if(!s)return '';var p=String(s).slice(0,10).split('-');if(p.length<3)return scpEsc(s);
+  return p[2]+'/'+p[1]+'/'+p[0];
+}
+function scpTime(t){ // 'HH:MM' -> '5:45 م'
+  if(!t)return '';var p=String(t).split(':'),h=parseInt(p[0],10),m=p[1]||'00';if(!isFinite(h))return scpEsc(t);
+  return ((h%12)||12)+':'+m+' '+(h<12?'ص':'م');
+}
+function scpDateTime(s){if(!s)return '';var t=String(s).slice(11,16);return scpDate(s)+(t?' — '+scpTime(t):'');}
+function scpRoomAr(r){return SCP_ROOMS_AR[r]||scpEsc(r||'');}
+function scpLogo(){
+  var src=(typeof LOGO_LIGHT_SRC!=='undefined'&&LOGO_LIGHT_SRC)?LOGO_LIGHT_SRC:'';
+  return src?'<img src="'+src+'" style="width:38mm;height:auto;">':'<div style="font-weight:700;font-size:20px;">SPACECO</div>';
+}
+var SCP_CSS='<style>'
+  +'.scp{direction:rtl;text-align:right;font-family:"Cairo",sans-serif;color:#334155;font-size:11.5px;line-height:1.5;}'
+  +'.scp *{box-sizing:border-box;}'
+  +'.scp .hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:8px;}'
+  +'.scp .eb{font-family:"Sora",sans-serif;font-size:8.5px;letter-spacing:2px;color:#6366f1;font-weight:600;direction:ltr;text-align:left;}'
+  +'.scp h1{font-size:19px;color:#0f172a;margin:2px 0 0;font-weight:700;}'
+  +'.scp .meta{font-size:10.5px;color:#64748b;}'
+  +'.scp h2{font-size:12.5px;color:#0f172a;margin:9px 0 4px;font-weight:700;padding-bottom:2px;border-bottom:1px solid #e2e8f0;}'
+  +'.scp h2 .n{display:inline-block;background:#eef2ff;color:#4f46e5;border-radius:3px;padding:0 6px;margin-left:6px;font-size:10px;}'
+  +'.scp table.f{width:100%;border-collapse:collapse;}'
+  +'.scp table.f td{padding:3px 3px;vertical-align:bottom;}'
+  +'.scp .l{color:#0f172a;font-weight:700;white-space:nowrap;width:1%;}'
+  +'.scp .v{border-bottom:1px solid #94a3b8;min-height:19px;color:#0f172a;font-weight:600;}'
+  +'.scp .cb{display:inline-block;width:11px;height:11px;border:1px solid #475569;border-radius:2px;vertical-align:-1px;margin:0 3px;text-align:center;line-height:9px;font-size:10px;font-weight:700;color:#0f172a;}'
+  +'.scp .o{white-space:nowrap;margin-left:10px;}'
+  +'.scp .b{display:inline-block;min-width:48px;border-bottom:1px solid #94a3b8;height:14px;}'
+  +'.scp .fill{border-bottom:1px solid #94a3b8;padding:0 4px;color:#0f172a;font-weight:600;}'
+  +'.scp ol{margin:0;padding-right:18px;font-size:11px;}'
+  +'.scp ol li{margin-bottom:1px;}'
+  +'.scp ul{margin:0;padding-right:18px;font-size:11px;}'
+  +'.scp ul li{margin-bottom:1px;}'
+  +'.scp p{margin:4px 0;}'
+  +'.scp .resp{border:1px solid #fca5a5;background:#fef2f2;border-radius:8px;padding:6px 10px;margin-top:6px;color:#7f1d1d;}'
+  +'.scp .box{border:1px solid #c7d2fe;background:#eef2ff;border-radius:8px;padding:6px 10px;margin-top:6px;color:#1e1b4b;}'
+  +'.scp .ack{margin-top:7px;font-weight:700;color:#0f172a;}'
+  +'.scp table.sig{width:100%;border-collapse:separate;border-spacing:10px 0;margin:8px -10px 0;}'
+  +'.scp table.sig td{width:50%;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;vertical-align:top;}'
+  +'.scp .sr{margin-top:9px;}'
+  +'.scp .sr span{display:inline-block;border-bottom:1px solid #94a3b8;width:58%;height:12px;}'
+  +'.scp .cut{margin-top:9px;border-top:1.5px dashed #94a3b8;padding-top:5px;}'
+  +'.scp .sm{font-size:10px;color:#64748b;}'
+  +'.scp table.g{width:100%;border-collapse:collapse;margin-top:3px;}'
+  +'.scp table.g th{background:#f8fafc;color:#64748b;font-size:10.5px;font-weight:600;padding:3px;border:1px solid #e2e8f0;text-align:center;}'
+  +'.scp table.g td{border:1px solid #e2e8f0;height:22px;padding:2px 5px;text-align:center;color:#0f172a;font-weight:600;}'
+  +'.scp .ft{margin-top:10px;border-top:1px solid #e2e8f0;padding-top:4px;display:flex;justify-content:space-between;font-size:9.5px;color:#64748b;direction:ltr;font-family:"Sora",sans-serif;}'
+  +'</style>';
+function scpCb(label,on){return '<span class="o"><span class="cb">'+(on?'✓':'')+'</span>'+label+'</span>';}
+function scpV(val,blankWidth){return val?'<span class="fill">'+val+'</span>':'<span class="b"'+(blankWidth?' style="min-width:'+blankWidth+'px"':'')+'></span>';}
+function scpHead(eyebrow,title,metaHtml){
+  return '<div class="hd"><div><div class="eb">'+eyebrow+'</div><h1>'+title+'</h1><div class="meta">'+metaHtml+'</div></div><div>'+scpLogo()+'</div></div>';
+}
+function scpFoot(code){return '<div class="ft"><span>SpaceCo Workspace · WhatsApp 010 3310 4912</span><span>'+code+'</span></div>';}
+function scpSig(a,b){
+  var cell=function(t){return '<td><div style="font-weight:700;color:#0f172a;">'+t+'</div><div class="sr">الاسم: <span></span></div><div class="sr">التوقيع: <span></span></div></td>';};
+  return '<table class="sig"><tr>'+cell(a)+cell(b)+'</tr></table>';
+}
+function scpPrint(html){
+  var pa=document.getElementById('print-area');if(!pa)return;
+  pa.innerHTML=SCP_CSS+'<div class="scp">'+html+'</div>';
+  window.print();
+}
+
+// ── Locker & key handover form ──
+// b = a locker booking (or null for a blank form)
+function scpLockerHtml(b){
+  var d=b?lkDef(b.lockerId):null;
+  var isA=b&&b.renterType==='academy';
+  var aName=isA&&b.academyKey&&academies[b.academyKey]?academies[b.academyKey].name:(isA?b.name:'');
+  var charged=b?lkCharged(b):0,paid=b?lkPaid(b):0;
+  var free=b&&charged<=0,paidAll=b&&charged>0&&paid>=charged,notPaid=b&&charged>0&&paid<charged;
+  var pays=b?(b.payments||[]):[];
+  var methods=pays.map(function(p){return String(p.method||'').toLowerCase();});
+  var other=methods.filter(function(m){return m&&m!=='cash'&&m!=='instapay';})[0];
+  var unitOn=function(u){return !!b&&b.unit===u;};
+  var nameTxt=b?scpEsc(isA?(b.contactName||''):b.name):'';
+  return scpHead('SPACECO WORKSPACE · LOCKERS','نموذج استلام خزانة ومفتاح','رقم النموذج: '+scpV(b?scpEsc(String(b.id).slice(-6)):'')+' &nbsp; التاريخ: '+scpV(b?scpDate(today()):'',90))
+  +'<h2><span class="n">1</span>بيانات المستلم</h2>'
+  +'<table class="f"><tr><td class="l">الاسم:</td><td class="v">'+nameTxt+'</td><td class="l">رقم الهاتف:</td><td class="v" style="width:32%">'+(b?scpEsc(b.phone||''):'')+'</td></tr>'
+  +'<tr><td class="l">الاستلام باسم:</td><td colspan="3">'+scpCb('فرد',b&&!isA)+scpCb('عميل بباقة شهرية',isA)+' &nbsp; اسم العميل: '+scpV(scpEsc(aName),200)+'</td></tr></table>'
+  +'<h2><span class="n">2</span>بيانات الخزانة</h2>'
+  +'<table class="f"><tr><td class="l">رقم الخزانة:</td><td class="v" style="width:24%">'+(b?scpEsc(lkLabel(b.lockerId)):'')+'</td><td class="sm">مثل S3 أو M1 أو L2 أو XL1</td><td class="l">عدد المفاتيح المسلّمة:</td><td class="v" style="width:12%"></td></tr>'
+  +'<tr><td class="l">المقاس:</td><td colspan="4">'+scpCb('صغيرة S',d&&d.size==='S')+scpCb('متوسطة M',d&&d.size==='M')+scpCb('كبيرة L',d&&d.size==='L')+scpCb('كبيرة جدًا XL',d&&d.size==='XL')+'</td></tr>'
+  +'<tr><td class="l">حالتها عند الاستلام:</td><td colspan="4">'+scpCb('سليمة')+scpCb('بها ملاحظات')+' <span class="b" style="min-width:220px"></span></td></tr></table>'
+  +'<h2><span class="n">3</span>مدة الحجز والمبلغ</h2>'
+  +'<table class="f"><tr><td class="l">من:</td><td class="v">'+(b?scpDateTime(b.start):'')+'</td><td class="l">إلى:</td><td class="v">'+(b?scpDateTime(b.end):'')+'</td></tr>'
+  +'<tr><td class="l">المدة:</td><td colspan="3">'+scpCb('يوم',unitOn('day'))+scpCb('أسبوع',unitOn('week'))+scpCb('شهر',unitOn('month'))+' &nbsp; العدد: '+scpV(b?scpEsc(b.qty):'')+'</td></tr>'
+  +'<tr><td class="l">المبلغ:</td><td colspan="3">'+scpV(b&&charged>0?scpEsc(charged.toLocaleString()):'',70)+' جنيه &nbsp; '+scpCb('مدفوع',paidAll)+scpCb('لم يُدفع بعد',notPaid)+scpCb('مجانًا (خزانة مخصصة لعميل)',free)+'</td></tr>'
+  +'<tr><td class="l">طريقة الدفع:</td><td colspan="3">'+scpCb('نقدي',methods.indexOf('cash')!==-1)+scpCb('إنستاباي',methods.indexOf('instapay')!==-1)+scpCb('أخرى',!!other)+' '+scpV(other?scpEsc(other):'',90)+'</td></tr></table>'
+  +'<h2><span class="n">4</span>التعليمات</h2>'
+  +'<ol>'
+  +'<li>تُستخدم الخزانة لحفظ الأدوات والمتعلقات خلال مدة الحجز المكتوبة أعلاه فقط.</li>'
+  +'<li>يُمنع حفظ الأطعمة أو المشروبات المفتوحة، أو أي مواد قابلة للاشتعال أو خطرة.</li>'
+  +'<li>المفتاح مسؤولية المستلم، ولا يُنسخ ولا يُسلَّم لشخص آخر إلا بعد إبلاغ الاستقبال.</li>'
+  +'<li>عند فقد المفتاح يُدفع مبلغ <span class="b"></span> جنيه لتغيير القفل أو عمل مفتاح جديد.</li>'
+  +'<li>سبيس كو غير مسؤولة عن النقود أو الأشياء الثمينة المتروكة داخل الخزانة.</li>'
+  +'<li>عند انتهاء المدة تُفرَّغ الخزانة ويُرجَع المفتاح للاستقبال، أو يُطلب التجديد قبل انتهائها. نرسل تذكيرًا على واتساب.</li>'
+  +'<li>إذا لم تُفرَّغ الخزانة خلال <span class="b"></span> أيام من انتهاء المدة، يحق لإدارة سبيس كو فتحها بحضور اثنين من فريق العمل وتسجيل ما بداخلها، وتُحفظ المتعلقات في الاستقبال لمدة <span class="b"></span> يومًا.</li>'
+  +'</ol>'
+  +'<div class="resp"><b>مسؤولية المحتويات:</b> المفتاح يبقى مع المستلم طوال مدة الحجز، لذلك يكون المستلم وحده مسؤولًا مسؤولية كاملة عن كل ما بداخل الخزانة. يُمنع منعًا باتًا حفظ أي مواد ممنوعة أو مخالفة للقانون، وأي شيء يوجد داخل الخزانة هو مسؤولية المستلم وحده، ولا تتحمل سبيس كو أي مسؤولية عن محتوياتها.</div>'
+  +'<div class="box">هذا النموذج إقرار باستلام خزانة ومفتاح لاستخدامهما داخل سبيس كو خلال مدة الحجز فقط، ولا يُعتد به كمستند لأي غرض آخر، ولا يجوز تقديمه لأي جهة لاستخراج سجل تجاري أو بطاقة ضريبية.</div>'
+  +'<div class="ack"><span class="cb"></span>أقر أنا المستلم بأنني قرأت التعليمات ومسؤولية المحتويات أعلاه ووافقت عليها. &nbsp; توقيع المستلم: <span class="b" style="min-width:150px"></span></div>'
+  +scpSig('المستلم','الموظف المسلِّم (الاستقبال)')
+  +'<div class="cut"><h2 style="margin-top:0"><span class="n">5</span>إرجاع المفتاح (يُملأ عند انتهاء الحجز)</h2>'
+  +'<table class="f"><tr><td class="l">تاريخ ووقت الإرجاع:</td><td class="v" style="width:34%">'+(b&&b.returnedAt?scpDateTime(b.returnedAt):'')+'</td><td colspan="2">'+scpCb('تم إرجاع كل المفاتيح')+scpCb('الخزانة فارغة')+scpCb('سليمة')+'</td></tr>'
+  +'<tr><td class="l">ملاحظات / مبلغ متبقٍ:</td><td class="v" colspan="3">'+(b&&lkDue(b)>0?scpEsc(lkDue(b).toLocaleString())+' جنيه':'')+'</td></tr>'
+  +'<tr><td class="l">توقيع المستلم:</td><td class="v" style="width:34%"></td><td class="l">توقيع الموظف:</td><td class="v"></td></tr></table></div>'
+  +scpFoot('SC-LK-01');
+}
+function printLockerHandover(bid){var b=lkFind(bid);if(!b){showToast('Booking not found',true);return;}scpPrint(scpLockerHtml(b));}
+function printLockerHandoverBlank(){scpPrint(scpLockerHtml(null));}
+
+// ── Academy room booking request (monthly hours package) ──
+// The academy's weekly times, read from its reservations over the next 4 weeks.
+function scpAcademySchedule(key){
+  var a=academies[key];if(!a)return [];
+  var from=today(),to=rpAddDays(from,27),nm=normalizeStr(a.name||''),seen={},rows=[];
+  (reservations||[]).forEach(function(r){
+    if(!r||r.date<from||r.date>to||resFreesRoom(r))return;
+    var mine=r.academyKey===key;
+    if(!mine&&!r.academyKey&&nm){var c=normalizeStr(r.client||'');mine=!!c&&(c.indexOf(nm)!==-1||nm.indexOf(c)!==-1);}
+    if(!mine)return;
+    var day=rpDate(r.date).getDay(),k=day+'|'+r.from+'|'+r.to+'|'+r.room;
+    if(seen[k])return;seen[k]=1;
+    rows.push({day:day,from:r.from,to:r.to,room:r.room});
+  });
+  var order=function(d){return (d+1)%7;};   // week starts on Saturday
+  rows.sort(function(x,y){return order(x.day)-order(y.day)||String(x.from).localeCompare(String(y.from));});
+  return rows;
+}
+function scpAcademyHtml(p){ // p = null for a blank paper
+  p=p||null;
+  var rooms=['Room 4 Persons (1)','Room 4 Persons (2)','Room 6 Persons','Room 8 Persons','Class Room','Drawing Room'];
+  var sched=p?p.schedule:[];
+  var n=Math.max(5,sched.length);
+  var rowsHtml='';
+  for(var i=0;i<n;i++){var s=sched[i];
+    rowsHtml+='<tr><td>'+(s?SCP_DAYS_AR[s.day]:'')+'</td><td>'+(s?scpTime(s.from):'')+'</td><td>'+(s?scpTime(s.to):'')+'</td><td>'+(s?scpRoomAr(s.room):'')+'</td><td></td></tr>';}
+  var roomLine=p&&p.room?'<span class="fill">'+scpRoomAr(p.room)+'</span>'
+    :rooms.slice(0,3).map(function(r){return scpCb(SCP_ROOMS_AR[r]);}).join('')+'<br>'+rooms.slice(3).map(function(r){return scpCb(SCP_ROOMS_AR[r]);}).join('');
+  var L=p&&p.locker;
+  var arUnit=L?({day:['يوم','أيام'],week:['أسبوع','أسابيع'],month:['شهر','شهور']}[L.unit]||['','']):null;
+  return scpHead('SPACECO WORKSPACE · CLIENTS','طلب حجز قاعة بباقة ساعات شهرية','رقم الطلب: '+scpV('')+' &nbsp; التاريخ: '+scpV(p?scpDate(today()):'',90))
+  +'<h2><span class="n">1</span>بيانات العميل</h2>'
+  +'<table class="f"><tr><td class="l">اسم العميل / الجهة:</td><td class="v" colspan="3">'+(p?scpEsc(p.name):'')+'</td></tr>'
+  +'<tr><td class="l">اسم المسؤول:</td><td class="v"></td><td class="l">رقم الهاتف:</td><td class="v" style="width:32%">'+(p?scpEsc(p.phone||''):'')+'</td></tr></table>'
+  +'<h2><span class="n">2</span>الباقة</h2>'
+  +'<table class="f"><tr><td class="l">القاعة:</td><td colspan="3">'+roomLine+'</td></tr>'
+  +'<tr><td class="l">نظام الباقة:</td><td colspan="3">'+scpCb('بالساعات',p&&!p.daily)+scpCb('بالأيام',p&&p.daily)+' &nbsp; العدد في الشهر: '+scpV(p?scpEsc(p.units):'',60)+'</td></tr>'
+  +'<tr><td class="l">مدة الباقة:</td><td colspan="3">شهر واحد، من '+scpV(p&&p.start?scpDate(p.start):'',90)+' إلى '+scpV(p&&p.end?scpDate(p.end):'',90)+'</td></tr>'
+  +'<tr><td class="l">قيمة الباقة:</td><td colspan="3">'+scpV(p&&p.cost?scpEsc(Number(p.cost).toLocaleString()):'',80)+' جنيه / شهر &nbsp; طريقة الدفع: '+scpCb('نقدي',p&&p.method==='cash')+scpCb('إنستاباي',p&&p.method==='instapay')+scpCb('أخرى',p&&p.method&&p.method!=='cash'&&p.method!=='instapay')+'</td></tr>'
+  +'<tr><td class="l">خزانة (اختياري):</td><td colspan="3">رقم '+scpV(L?scpEsc(L.name):'')+' &nbsp; المدة '+scpV(L?scpEsc(L.qty+' '+(L.qty===1?arUnit[0]:arUnit[1])):'')+' &nbsp; المبلغ '+(L&&!(L.price>0)?'<span class="fill">مجانًا</span>':scpV(L?scpEsc(L.price.toLocaleString()):'')+' جنيه')+' &nbsp; <span class="sm">(تُسلَّم بنموذج استلام خزانة ومفتاح)</span></td></tr></table>'
+  +'<h2><span class="n">3</span>الجدول الأسبوعي</h2>'
+  +'<table class="g"><tr><th>اليوم</th><th>من</th><th>إلى</th><th>القاعة</th><th>ملاحظات</th></tr>'+rowsHtml+'</table>'
+  +'<h2><span class="n">4</span>الشروط</h2>'
+  +'<ol>'
+  +'<li>الباقة سارية لمدة شهر واحد من تاريخ التفعيل.</li>'
+  +'<li>يجب استخدام جميع الساعات (أو الأيام) خلال نفس الشهر.</li>'
+  +'<li>يُؤكَّد الجدول قبل بدء الباقة، وأي تغيير في الجدول يُبلَّغ مسبقًا قبل <span class="b"></span> ساعة على الأقل.</li>'
+  +'<li>تُدفع قيمة الباقة عند التفعيل، والتجديد يكون بطلب جديد أو بتأكيد على واتساب قبل نهاية الشهر.</li>'
+  +'<li>يحق لإدارة سبيس كو نقل أي موعد إلى قاعة مناسبة أخرى عند الحاجة، بعد إبلاغ العميل.</li>'
+  +'<li>يلتزم العميل بعدد يناسب سعة القاعة، وبالمحافظة على نظافتها وأثاثها وأجهزتها، وبإنهاء كل موعد في وقته.</li>'
+  +'<li>الوقت الزائد عن الجدول يُحسب حسب أسعار سبيس كو المعلنة.</li>'
+  +'<li>يلتزم العميل وطلابه بقواعد المكان المعلنة في سبيس كو.</li>'
+  +'</ol>'
+  +'<div class="box">هذه الورقة حجز لعدد ساعات استخدام قاعة داخل سبيس كو حسب الجدول أعلاه. لا تمنح العميل أي حق في اتخاذ سبيس كو أو أي قاعة فيها مقرًا أو عنوانًا لها، ولا يجوز استخدامها أو تقديمها لأي جهة لاستخراج سجل تجاري أو بطاقة ضريبية أو أي ترخيص.</div>'
+  +scpSig('عن إدارة سبيس كو','عن العميل')
+  +scpFoot('SC-AC-01');
+}
+// Filled from the academy renewal window (the NEW package typed there, like the old print paper).
+function printAcademyBookingPaper(key){
+  var a=academies[key];if(!a){showToast('Academy not found',true);return;}
+  var v=function(id){var el=document.getElementById(id);return el&&el.value?el.value:'';};
+  var units=v('renew-hours')?parseInt(v('renew-hours'),10):a.pkgHours;
+  var cost=v('renew-cost')?parseInt(v('renew-cost'),10):a.pkgCost;
+  var start=v('renew-pay-date')||today();
+  var end=(function(){var d=rpDate(start);d.setMonth(d.getMonth()+1);d.setDate(d.getDate()-1);return rpStr(d);})();
+  scpPrint(scpAcademyHtml({
+    name:a.name,phone:v('renew-phone')||a.phone||'',room:a.room,daily:acIsDaily(a),units:units,cost:cost,
+    method:v('renew-payment'),start:start,end:end,locker:(typeof lkPaperLocker==='function'?lkPaperLocker():null),
+    schedule:scpAcademySchedule(key)
+  })+(scpIsDinalliza(a)?scpDinaHtml(true):scpRulesHtml()));
+}
+// ── Place rules for clients (2 pages, printed after the booking request) ──
+var SCP_PB='<div class="print-page-break" style="break-before:page;page-break-before:always;"></div>';
+var SCP_RULES=[
+ ['مواعيد العمل',['سبيس كو مفتوح من السبت إلى الخميس من 9 صباحًا حتى 11 مساءً، ويوم الجمعة من 11 صباحًا حتى 11 مساءً.','تبدأ الحصص وتنتهي داخل مواعيد العمل فقط، ولا تمتد أي حصة بعد 11 مساءً.','في الإجازات الرسمية والمواسم (مثل رمضان) قد تتغير المواعيد، ونبلغ العميل بها مسبقًا.']],
+ ['الحضور وتسجيل الحصة',['يسجّل الاستقبال وقت دخول وخروج كل حصة في سيستم سبيس كو، وتُخصم الساعات (أو الأيام) من الباقة حسب المسجّل.','عند اقتراب انتهاء الباقة نبلغ العميل لتجديدها.','يخرج المدرس والطلاب من القاعة في ميعاد انتهاء الحصة.','يدخل المدرس القاعة قبل موعد الحصة بـ 10 دقائق على الأكثر إذا كانت القاعة فاضية.','إذا لم يحضر المدرس، تُحسب الحصة من الباقة ما لم يبلغنا العميل بالإلغاء قبل موعدها بـ <span class="b"></span> ساعة على الأقل.']],
+ ['القاعات وعدد الأفراد',['لا يزيد عدد الموجودين داخل القاعة، شاملًا المدرس، عن العدد المكتوب في الجدول.','يحق لإدارة سبيس كو نقل الحصة إلى قاعة مناسبة أخرى عند الحاجة، بعد إبلاغ العميل.','لا يُنقل أثاث أو أجهزة من قاعة إلى أخرى، ولا يُعلَّق شيء على الحوائط، إلا بعد موافقة الاستقبال.'],true],
+ ['أولياء الأمور والزوار والطلاب',['غير مسموح لأولياء أمور الطلاب بالانتظار داخل مكان العمل أو خارجه.','العميل مسؤول عن طلابه طوال وجودهم في سبيس كو.','الطلاب الأطفال لا يُتركون بدون مرافق خارج القاعة، ولا يُسمح لهم بالجري أو اللعب في الممرات أو المساحة المشتركة.','أي زائر غير مسجّل في الحصة يمر على الاستقبال أولًا.']],
+ ['الهدوء واحترام الآخرين',['المساحة المشتركة منطقة هادئة، فيرجى تقليل الصوت قدر الإمكان.','تجنّب أي سلوك يسبب إزعاجًا للآخرين.','المكالمات والاجتماعات الأونلاين تكون في أماكن الانتظار المخصصة.','ممنوع تشغيل موسيقى أو مكبرات صوت بصوت عالٍ إلا بعد موافقة الإدارة.','ممنوع الدخول إلى قاعة محجوزة لغير العميل أو استخدام قاعة غير المكتوبة في الجدول.']],
+ ['الأكل والمشروبات والتدخين',['الأكل والمشروبات مسموح بهما في أماكن الانتظار المخصصة فقط.','التدخين مسموح في الأماكن المفتوحة المخصصة للتدخين فقط.','ركن القهوة في الاستقبال يقدم مشروبات وسناكس بأسعاره المعلنة، ويُدفع ثمنها في الاستقبال.']],
+ ['النظافة والأثاث والأجهزة',['يُترك المكان نظيفًا بعد الاستخدام: الكراسي في أماكنها، والسبورة ممسوحة، وبدون مخلفات.','أي تلف في الأجهزة أو المرافق يُبلَّغ به الإدارة فورًا.','أي تلف يحدث من العميل أو طلابه في الأثاث أو الأجهزة أو الحوائط يتحمل العميل تكلفة إصلاحه.','أدوات الرسم والألوان والصلصال وما شابهها تُستخدم على مفارش حماية، ولا تُغسل الأدوات في الحمامات.']],
+ ['المتعلقات والخزائن',['سبيس كو غير مسؤولة عن المتعلقات المتروكة في القاعات. ما يُنسى يُحفظ في الاستقبال.','العميل الذي يريد حفظ أدواته يحجز خزانة تُسلَّم بنموذج استلام خزانة ومفتاح، والمستلم وحده مسؤول عن كل ما بداخلها.','لا تُترك أدوات أو أغراض في القاعة بعد الحصة إلا داخل خزانة محجوزة.']],
+ ['الاسم والدعاية والتصوير',['لا يُستخدم اسم سبيس كو أو عنوانها في أي ورق رسمي للعميل أو كمقر له.','تصوير الحصص داخل القاعة مسموح للعميل لطلابه، وتصوير باقي أماكن سبيس كو أو نشره يكون بعد موافقة الإدارة.','لا تُعلّق إعلانات أو لافتات للعميل داخل سبيس كو إلا بموافقة الإدارة.']],
+ ['السلامة',['في أي طارئ (حريق، إصابة، انقطاع كهرباء) يُبلَّغ الاستقبال فورًا، ويُتبع توجيه فريق العمل وأمن المول.','ممنوع إدخال أي مواد قابلة للاشتعال أو خطرة، أو أي شيء مخالف للقانون، إلى سبيس كو.']]
+];
+function scpRulesSection(i){
+  var sec=SCP_RULES[i],h='<h2><span class="n">'+(i+1)+'</span>'+sec[0]+'</h2>';
+  if(sec[2])h+='<table class="g"><tr><th>القاعة</th><th>أقصى عدد</th></tr>'
+    +'<tr><td>غرفة 4 أشخاص (1) و(2)</td><td>4 أفراد</td></tr><tr><td>غرفة 6 أشخاص</td><td>6 أفراد</td></tr>'
+    +'<tr><td>غرفة 8 أشخاص</td><td>8 أفراد</td></tr><tr><td>قاعة المحاضرات</td><td>25 فردًا</td></tr><tr><td>غرفة الرسم</td><td>حسب الحجز</td></tr></table>';
+  return h+'<ul>'+sec[1].map(function(t){return '<li>'+t+'</li>';}).join('')+'</ul>';
+}
+function scpRulesHtml(){
+  var meta='جزء من طلب حجز قاعة بباقة ساعات شهرية · رقم الطلب: '+scpV('');
+  var p1='',p2='';for(var i=0;i<4;i++)p1+=scpRulesSection(i);for(var j=4;j<SCP_RULES.length;j++)p2+=scpRulesSection(j);
+  return SCP_PB+scpHead('SPACECO WORKSPACE · CLIENTS','قواعد المكان للعملاء',meta)
+  +'<p>هذه القواعد تخص العميل ومدرّسيه وطلابه وأي زائر يأتي معهم، وهي جزء من طلب الحجز. يرجى قراءتها وشرحها للمدرسين قبل أول حصة.</p>'
+  +p1+scpFoot('SC-AC-01 · قواعد المكان (1 من 2)')
+  +SCP_PB+scpHead('SPACECO WORKSPACE · CLIENTS','قواعد المكان للعملاء (تابع)',meta)+p2
+  +'<div class="box">مخالفة هذه القواعد بشكل متكرر تعطي إدارة سبيس كو الحق في وقف الحجز بعد إبلاغ العميل.</div>'
+  +'<div class="ack"><span class="cb"></span>نقر بأننا قرأنا قواعد المكان وشرحناها للمدرسين، ونلتزم بها.</div>'
+  +scpSig('عن إدارة سبيس كو','عن العميل')
+  +scpFoot('SC-AC-01 · قواعد المكان (2 من 2)');
+}
+
+// ── Dinalliza: special Drawing Room rules (from their 9 Oct 2026 paper; locker XL1 is free) ──
+var SCP_DINA_RULES=[
+ 'الغرفة مخصصة للاستخدام الشهري، ومواعيد الاستخدام يوميًا من الساعة 2:30 ظهرًا حتى 9:00 مساءً، ما عدا يومي الجمعة والاثنين.',
+ 'الغرفة مخصصة للعمل فقط، ويجب استخدامها بطريقة تحافظ على المكان ومحتوياته، ويُمنع أي نشاط غير قانوني أو يسبب إزعاجًا لباقي مستخدمي المكان.',
+ 'يجب الحفاظ على نظافة وترتيب الغرفة طوال فترة الاستخدام، وتركها يوميًا نظيفة ومرتبة بعد الانتهاء من العمل.',
+ 'يجب تسليم الغرفة عند انتهاء فترة الاستخدام بنفس مستوى النظافة والترتيب والحالة التي تم استلامها بها.',
+ 'يجب حفظ جميع المتعلقات الشخصية والأدوات والأوراق والخامات وأغراض العمل داخل اللوكر المخصص، وعدم ترك أي أغراض شخصية أو متعلقات مبعثرة داخل الغرفة أو في المساحات المشتركة.',
+ 'يُرجى الحفاظ على جميع الأثاث والمكاتب والكراسي والأجهزة ومحتويات الغرفة، وعدم استخدامها بطريقة قد تؤدي إلى تلفها.',
+ 'أي تلف أو كسر أو ضرر ناتج عن سوء الاستخدام أو عن العاملين مع المستخدم أو زواره، يكون المستخدم مسؤولًا عن تكلفة إصلاحه أو استبداله.',
+ 'يُمنع الكتابة أو الرسم أو لصق أي مواد على الحوائط أو الأبواب أو الأثاث، كما يُمنع الحفر أو استخدام المسامير أو إجراء أي تعديل داخل الغرفة دون موافقة الإدارة مسبقًا.',
+ 'لا يجوز نقل الأثاث أو المعدات خارج الغرفة أو تغيير ترتيبها بشكل دائم دون الرجوع إلى الإدارة.',
+ 'في حالة تسليم مفتاح للغرفة، يكون المستخدم مسؤولًا عنه، ولا يجوز عمل نسخة منه أو تسليمه لأي شخص آخر دون موافقة الإدارة.',
+ 'يُسمح باستقبال الزوار لأغراض العمل فقط، ويكون المستخدم مسؤولًا عن تصرفاتهم والتزامهم بقواعد المكان.',
+ 'يُمنع انتظار الزوار وأولياء الأمور أو تجمعهم في المساحات المشتركة أو الممرات بصورة تُعطّل استخدامها أو تسبب إزعاجًا للآخرين.',
+ 'يجب الالتزام بمستوى صوت مناسب داخل الغرفة، بما في ذلك أثناء المكالمات والاجتماعات، بما لا يؤثر على باقي مستخدمي مساحة العمل المشتركة.',
+ 'لا يجوز مشاركة الغرفة أو إتاحتها للغير أو السماح لأشخاص آخرين باستخدامها بشكل مستقل دون موافقة الإدارة.',
+ 'المستخدم مسؤول عن متعلقاته الشخصية، والإدارة غير مسؤولة عن فقدان أو تلف المتعلقات التي يتم تركها داخل الغرفة أو اللوكر.',
+ 'عند مغادرة الغرفة يجب التأكد من إطفاء الإضاءة والتكييف والأجهزة الكهربائية، وإغلاق الغرفة بالطريقة المحددة من الإدارة.',
+ 'يُمنع التدخين داخل الغرفة، كما يُمنع أي استخدام ينتج عنه روائح قوية أو يؤدي إلى اتساخ أو تلف المكان.',
+ 'في حالة تكرار عدم الالتزام بالنظافة أو سوء استخدام الغرفة أو مخالفة القواعد، يحق للإدارة إيقاف الاستخدام أو عدم تجديد الاشتراك الشهري.',
+ 'اللوكر الخاص بحضراتكم (XL1) مقدَّم من سبيس كو مجانًا، ويُستخدم لحفظ أدوات وأغراض العمل فقط.',
+ 'أدوات النظافة مسؤولية حضراتكم الكاملة أثناء المدة المخصصة لكم.'
+];
+function scpIsDinalliza(a){return !!a&&/dinal/i.test(String(a.name||''));}
+function scpDinaHtml(leadBreak){
+  var meta='العميل: <b>دينالليزا</b> (Dinalliza Art Academy) &nbsp;·&nbsp; سارية اعتبارًا من: '+scpV('',110);
+  var ol=function(from,to){return '<ol start="'+(from+1)+'" style="font-size:11.5px;">'+SCP_DINA_RULES.slice(from,to).map(function(r){return '<li style="margin-bottom:4px;">'+r+'</li>';}).join('')+'</ol>';};
+  return (leadBreak?SCP_PB:'')+scpHead('SPACECO WORKSPACE · DRAWING ROOM','قواعد استخدام غرفة الرسم',meta)
+  +'<div class="box" style="margin-bottom:6px;">يُرجى الالتزام بالقواعد التالية للحفاظ على الغرفة وعلى بيئة العمل داخل مساحة سبيس كو.</div>'
+  +ol(0,13)+scpFoot('SC-DR-01 · قواعد غرفة الرسم (1 من 2)')
+  +SCP_PB+scpHead('SPACECO WORKSPACE · DRAWING ROOM','قواعد استخدام غرفة الرسم (تابع)',meta)
+  +ol(13,SCP_DINA_RULES.length)
+  +'<div class="resp"><b>اللوكر:</b> المفتاح يبقى مع المستلم، والمستلم وحده مسؤول عن كل ما بداخل اللوكر، ويُسلَّم بنموذج استلام خزانة ومفتاح.</div>'
+  +'<div class="box">هذه الورقة قواعد لاستخدام غرفة الرسم داخل سبيس كو خلال المواعيد المحددة أعلاه. لا تمنح العميل أي حق في اتخاذ سبيس كو أو أي غرفة فيها مقرًا أو عنوانًا له، ولا يجوز استخدامها أو تقديمها لأي جهة لاستخراج سجل تجاري أو بطاقة ضريبية أو أي ترخيص.</div>'
+  +'<div class="ack"><span class="cb"></span>نقر بأننا قرأنا القواعد أعلاه ونلتزم بها. &nbsp; اسم المستخدم: '+scpV('',150)+' &nbsp; التاريخ: '+scpV('',90)+'</div>'
+  +scpSig('عن العميل: دينالليزا','عن إدارة سبيس كو')
+  +scpFoot('SC-DR-01 · قواعد غرفة الرسم (2 من 2)');
+}
+function printDinallizaRules(){scpPrint(scpDinaHtml(false));}
+function printAcademyBookingBlank(){scpPrint(scpAcademyHtml(null)+scpRulesHtml());}
 
 
 // ============================================================
