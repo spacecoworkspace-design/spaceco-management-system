@@ -12675,7 +12675,7 @@ function scpLogo(){
 var SCP_CSS='<style>'
   +'.scp{direction:rtl;text-align:right;font-family:"Cairo",sans-serif;color:#334155;font-size:11.5px;line-height:1.5;}'
   +'.scp *{box-sizing:border-box;}'
-  +'.scp-pg{display:block;box-sizing:border-box;height:calc(100vh - 1px);overflow:hidden;padding:14mm;break-after:page;page-break-after:always;}'
+  +'.scp-pg{display:block;box-sizing:border-box;height:296mm;overflow:hidden;padding:14mm;break-after:page;page-break-after:always;}'
   +'.scp-pg:last-child{break-after:auto;page-break-after:auto;}'
   +'.scp .hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:8px;}'
   +'.scp .eb{font-family:"Sora",sans-serif;font-size:8.5px;letter-spacing:2px;color:#6366f1;font-weight:600;direction:ltr;text-align:left;}'
@@ -12684,7 +12684,8 @@ var SCP_CSS='<style>'
   +'.scp h2{font-size:12.5px;color:#0f172a;margin:9px 0 4px;font-weight:700;padding-bottom:2px;border-bottom:1px solid #e2e8f0;}'
   +'.scp h2 .n{display:inline-block;background:#eef2ff;color:#4f46e5;border-radius:3px;padding:0 6px;margin-left:6px;font-size:10px;}'
   +'.scp table.f{width:100%;border-collapse:collapse;}'
-  +'.scp table.f td{padding:3px 3px;vertical-align:bottom;}'
+  +'.scp table.f td{padding:3px 3px;vertical-align:bottom;border:0;background:none;}'
+  +'.scp table.f td.v{border-bottom:1px solid #94a3b8;}'
   +'.scp .l{color:#0f172a;font-weight:700;white-space:nowrap;width:1%;}'
   +'.scp .v{border-bottom:1px solid #94a3b8;min-height:19px;color:#0f172a;font-weight:600;}'
   +'.scp .cb{display:inline-block;width:11px;height:11px;border:1px solid #475569;border-radius:2px;vertical-align:-1px;margin:0 3px;text-align:center;line-height:9px;font-size:10px;font-weight:700;color:#0f172a;}'
@@ -12696,17 +12697,28 @@ var SCP_CSS='<style>'
   +'.scp ul{margin:0;padding-right:18px;font-size:11px;}'
   +'.scp ul li{margin-bottom:1px;}'
   +'.scp p{margin:4px 0;}'
+  // the locker form is one dense page: a little tighter so it always fits one sheet
+  +'.scp .lk{font-size:10.8px;line-height:1.4;}'
+  +'.scp .lk h2{margin:6px 0 3px;font-size:12px;}'
+  +'.scp .lk ol{font-size:10.4px;}'
+  +'.scp .lk table.f td{padding:2px 3px;}'
+  +'.scp .lk .v{min-height:17px;}'
+  +'.scp .lk .resp,.scp .lk .box{padding:4px 9px;margin-top:5px;}'
+  +'.scp .lk .ack{margin-top:5px;}'
+  +'.scp .lk .sr{margin-top:6px;}'
+  +'.scp .lk .cut{margin-top:7px;padding-top:4px;}'
+  +'.scp .lk .ft{margin-top:7px;}'
   +'.scp .resp{border:1px solid #fca5a5;background:#fef2f2;border-radius:8px;padding:6px 10px;margin-top:6px;color:#7f1d1d;}'
   +'.scp .box{border:1px solid #c7d2fe;background:#eef2ff;border-radius:8px;padding:6px 10px;margin-top:6px;color:#1e1b4b;}'
   +'.scp .ack{margin-top:7px;font-weight:700;color:#0f172a;}'
-  +'.scp table.sig{width:100%;border-collapse:separate;border-spacing:10px 0;margin:8px -10px 0;}'
-  +'.scp table.sig td{width:50%;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;vertical-align:top;}'
+  +'.scp table.ssig{display:table;width:100%;border-collapse:separate;border-spacing:10px 0;margin:8px -10px 0;}'
+  +'.scp table.ssig td{width:50%;border:1px solid #e2e8f0;border-radius:8px;padding:6px 10px;vertical-align:top;}'
   +'.scp .sr{margin-top:9px;}'
   +'.scp .sr span{display:inline-block;border-bottom:1px solid #94a3b8;width:58%;height:12px;}'
   +'.scp .cut{margin-top:9px;border-top:1.5px dashed #94a3b8;padding-top:5px;}'
   +'.scp .sm{font-size:10px;color:#64748b;}'
   +'.scp table.g{width:100%;border-collapse:collapse;margin-top:3px;}'
-  +'.scp table.g th{background:#f8fafc;color:#64748b;font-size:10.5px;font-weight:600;padding:3px;border:1px solid #e2e8f0;text-align:center;}'
+  +'.scp table.g th{letter-spacing:0;text-transform:none;background:#f8fafc;color:#64748b;font-size:10.5px;font-weight:600;padding:3px;border:1px solid #e2e8f0;text-align:center;}'
   +'.scp table.g td{border:1px solid #e2e8f0;height:22px;padding:2px 5px;text-align:center;color:#0f172a;font-weight:600;}'
   +'.scp .ft{margin-top:10px;border-top:1px solid #e2e8f0;padding-top:4px;display:flex;justify-content:space-between;font-size:9.5px;color:#64748b;direction:ltr;font-family:"Sora",sans-serif;}'
   +'</style>';
@@ -12718,7 +12730,7 @@ function scpHead(eyebrow,title,metaHtml){
 function scpFoot(code){return '<div class="ft"><span>SpaceCo Workspace · WhatsApp 010 3310 4912</span><span>'+code+'</span></div>';}
 function scpSig(a,b){
   var cell=function(t){return '<td><div style="font-weight:700;color:#0f172a;">'+t+'</div><div class="sr">الاسم: <span></span></div><div class="sr">التوقيع: <span></span></div></td>';};
-  return '<table class="sig"><tr>'+cell(a)+cell(b)+'</tr></table>';
+  return '<table class="ssig"><tr>'+cell(a)+cell(b)+'</tr></table>';
 }
 // Each paper page is its own sheet-sized box (like Document Safe pages), so the
 // app's margin table isn't used and Chrome never adds an empty page between them.
@@ -12743,7 +12755,7 @@ function scpLockerHtml(b){
   var other=methods.filter(function(m){return m&&m!=='cash'&&m!=='instapay';})[0];
   var unitOn=function(u){return !!b&&b.unit===u;};
   var nameTxt=b?scpEsc(isA?(b.contactName||''):b.name):'';
-  return scpHead('SPACECO WORKSPACE · LOCKERS','نموذج استلام خزانة ومفتاح','رقم النموذج: '+scpV(b?scpEsc(String(b.id).slice(-6)):'')+' &nbsp; التاريخ: '+scpV(b?scpDate(today()):'',90))
+  return '<div class="lk">'+scpHead('SPACECO WORKSPACE · LOCKERS','نموذج استلام خزانة ومفتاح','رقم النموذج: '+scpV(b?scpEsc(String(b.id).slice(-6)):'')+' &nbsp; التاريخ: '+scpV(b?scpDate(today()):'',90))
   +'<h2><span class="n">1</span>بيانات المستلم</h2>'
   +'<table class="f"><tr><td class="l">الاسم:</td><td class="v">'+nameTxt+'</td><td class="l">رقم الهاتف:</td><td class="v" style="width:32%">'+(b?scpEsc(b.phone||''):'')+'</td></tr>'
   +'<tr><td class="l">الاستلام باسم:</td><td colspan="3">'+scpCb('فرد',b&&!isA)+scpCb('عميل بباقة شهرية',isA)+' &nbsp; اسم العميل: '+scpV(scpEsc(aName),200)+'</td></tr></table>'
@@ -12771,10 +12783,11 @@ function scpLockerHtml(b){
   +'<div class="ack"><span class="cb"></span>أقر أنا المستلم بأنني قرأت التعليمات ومسؤولية المحتويات أعلاه ووافقت عليها. &nbsp; توقيع المستلم: <span class="b" style="min-width:150px"></span></div>'
   +scpSig('المستلم','الموظف المسلِّم (الاستقبال)')
   +'<div class="cut"><h2 style="margin-top:0"><span class="n">5</span>إرجاع المفتاح (يُملأ عند انتهاء الحجز)</h2>'
-  +'<table class="f"><tr><td class="l">تاريخ ووقت الإرجاع:</td><td class="v" style="width:34%">'+(b&&b.returnedAt?scpDateTime(b.returnedAt):'')+'</td><td colspan="2">'+scpCb('تم إرجاع كل المفاتيح')+scpCb('الخزانة فارغة')+scpCb('سليمة')+'</td></tr>'
+  +'<table class="f"><tr><td class="l">تاريخ ووقت الإرجاع:</td><td class="v" colspan="3">'+(b&&b.returnedAt?scpDateTime(b.returnedAt):'')+'</td></tr>'
+  +'<tr><td class="l">عند الإرجاع:</td><td colspan="3">'+scpCb('تم إرجاع كل المفاتيح')+scpCb('الخزانة فارغة')+scpCb('الخزانة سليمة')+'</td></tr>'
   +'<tr><td class="l">ملاحظات / مبلغ متبقٍ:</td><td class="v" colspan="3">'+(b&&lkDue(b)>0?scpEsc(lkDue(b).toLocaleString())+' جنيه':'')+'</td></tr>'
-  +'<tr><td class="l">توقيع المستلم:</td><td class="v" style="width:34%"></td><td class="l">توقيع الموظف:</td><td class="v"></td></tr></table></div>'
-  +scpFoot('SC-LK-01');
+  +'<tr><td class="l">توقيع المستلم:</td><td class="v" style="width:36%"></td><td class="l">توقيع الموظف:</td><td class="v"></td></tr></table></div>'
+  +scpFoot('SC-LK-01')+'</div>';
 }
 function printLockerHandover(bid){var b=lkFind(bid);if(!b){showToast('Booking not found',true);return;}scpPrint(scpLockerHtml(b));}
 function printLockerHandoverBlank(){scpPrint(scpLockerHtml(null));}
