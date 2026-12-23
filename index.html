@@ -2838,7 +2838,7 @@ var SHARED_SPACE_PACKAGE_TIERS = [
   {key:'unlimited', label:'Unlimited / Month', days:null, cost:3750}
 ];
 function ssPkgTier(key){return SHARED_SPACE_PACKAGE_TIERS.find(function(t){return t.key===key;});}
-function addDays(dateStr,n){var d=new Date(dateStr);d.setDate(d.getDate()+n);return d.toISOString().slice(0,10);}
+function addDays(dateStr,n){var d=new Date(dateStr+'T00:00:00');d.setDate(d.getDate()+n);return rpStr(d);}
 // A package is active if it hasn't hit its day expiry date and (for capped
 // tiers) still has days left. Unlimited packages only ever expire by date.
 function isPkgActive(pkg){
@@ -6458,7 +6458,7 @@ function confirmRenew(){
   a.packages.push({
     pkgHours:a.pkgHours,
     pkgCost:a.pkgCost,
-    renewedAt:new Date().toISOString().split('T')[0],
+    renewedAt:today(),
     sessions:JSON.parse(JSON.stringify(a.sessions)),
     usedHours:parseFloat(usedInCurrent.toFixed(2)),
     debtHours:parseFloat(prevDebt.toFixed(2)),
@@ -10916,11 +10916,13 @@ function previewRecurring(){
   var DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   var items = []; // {date, room, tFrom, tTo, lineIdx, note, conflict, conflictDetail, cost}
   lines.forEach(function(line, li){
-    var startD = new Date(line.from), endD = new Date(line.to);
+    // Local dates (not UTC): with new Date('YYYY-MM-DD') + toISOString every date after Egypt's
+    // clocks go forward (last Friday of April) was saved one day early (found Dec 2026).
+    var startD = new Date(line.from+'T00:00:00'), endD = new Date(line.to+'T00:00:00');
     var cur = new Date(startD);
     while(cur <= endD){
       if(line.days.indexOf(cur.getDay()) !== -1){
-        var d = cur.toISOString().slice(0,10);
+        var d = rpStr(cur);
         var detail = getConflictDetail(d, line.room, line.tFrom, line.tTo, null);
         items.push({date:d, room:line.room, tFrom:line.tFrom, tTo:line.tTo, lineIdx:li, note:line.note||'',
           conflict: !!detail, conflictDetail: detail,
@@ -11295,7 +11297,7 @@ function renderDashboardCharts(){
   var labels=[];var data=[];
   for(var i=6;i>=0;i--){
     var d=new Date();d.setDate(d.getDate()-i);
-    var ds=d.toISOString().split('T')[0];
+    var ds=rpStr(d);
     labels.push(ds.slice(5));
     var dayRev=clients.filter(function(c){return c.date===ds;}).reduce(function(s,c){return s+(c.cost||0);},0);
     data.push(dayRev);
