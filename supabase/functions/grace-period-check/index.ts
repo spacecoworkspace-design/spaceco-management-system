@@ -44,6 +44,7 @@ interface Reservation {
 
 interface Academy {
   enforceNoShowRule?: boolean;
+  enforce_no_show_rule?: boolean; // the name the staff app saves (Dec 2026)
   [key: string]: unknown;
 }
 
@@ -63,6 +64,46 @@ async function kvGet<T>(key: string, fallback: T): Promise<T> {
     return JSON.parse(rows[0].value) as T;
   }
   return fallback;
+}
+
+// Read a value with its version (spaceco_kv.version, sql/06_kv_version.sql). version is
+// null when that column does not exist yet.
+async function kvGetV<T>(key: string, fallback: T): Promise<{ value: T; version: number | null }> {
+  const h = { apikey: SERVICE_ROLE_KEY, Authorization: `Bearer ${SERVICE_ROLE_KEY}` };
+  let res = await fetch(`${SUPABASE_URL}/rest/v1/spaceco_kv?key=eq.${encodeURIComponent(key)}&select=value,version`, { headers: h });
+  if (res.status === 400) {
+    await res.text().catch(() => '');
+    return { value: await kvGet<T>(key, fallback), version: null };
+  }
+  const rows = await res.json();
+  if (Array.isArray(rows) && rows.length && rows[0].value !== null) {
+    return { value: JSON.parse(rows[0].value) as T, version: rows[0].version ?? null };
+  }
+  return { value: fallback, version: null };
+}
+
+// Write only if nobody changed the value since it was read. false = changed meanwhile.
+async function kvSetIfSame(key: string, value: unknown, version: number): Promise<boolean> {
+  const u = await fetch(`${SUPABASE_URL}/rest/v1/spaceco_kv?key=eq.${encodeURIComponent(key)}&version=eq.${version}&select=version`, {
+    method: 'PATCH',
+    headers: { apikey: SERVICE_ROLE_KEY, Authorization: `Bearer ${SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json', Prefer: 'return=representation' },
+    body: JSON.stringify({ value: JSON.stringify(value) }),
+  });
+  if (!u.ok) throw new Error('kvSetIfSame failed for ' + key);
+  const rows = await u.json().catch(() => []);
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+// Read, change, write; if someone saved in between, read again and redo the change.
+async function kvUpdate<T>(key: string, fallback: T, change: (v: T) => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { value, version } = await kvGetV<T>(key, fallback);
+    if (!change(value)) return;
+    if (version === null) { await kvSet(key, value); return; }   // no version column yet
+    if (await kvSetIfSame(key, value, version)) return;
+    await new Promise((r) => setTimeout(r, 200 + Math.random() * 300));
+  }
+  throw new Error('kvUpdate gave up on ' + key + ' (too many saves at the same time)');
 }
 
 async function kvSet(key: string, value: unknown): Promise<void> {
@@ -107,15 +148,12 @@ Deno.serve(async (_req) => {
     return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
   }
   try {
-    const [reservations, academies, clientProfiles] = await Promise.all([
+    const [reservations, academies] = await Promise.all([
       kvGet<Reservation[]>('reservations', []),
       kvGet<Record<string, Academy>>('academies', {}),
-      kvGet<ClientProfile[]>('clientProfiles', []),
     ]);
 
     const now = Date.now();
-    let reservationsChanged = false;
-    let profilesChanged = false;
     const autoNoShows: Reservation[] = [];
 
     for (const r of reservations) {
@@ -132,39 +170,49 @@ Deno.serve(async (_req) => {
 
       // Academy sessions with enforceNoShowRule === false hold the room regardless —
       // skip grace-period tracking entirely, matching index.html's isAcademyNoShowExempt().
-      if (r.academyKey && academies[r.academyKey]?.enforceNoShowRule === false) continue;
+      const ac = r.academyKey ? academies[r.academyKey] : undefined;
+      if (ac && (ac.enforce_no_show_rule === false || ac.enforceNoShowRule === false)) continue;
 
-      const start = new Date(`${r.date}T${r.from}:00`).getTime();
-      if (now < start) continue; // not started yet
-
+      // The deadline is stored as a real moment (start in Cairo time + grace), so it is
+      // the only time to compare. date+from have no time zone: read here (UTC) they were
+      // 2-3 hours late, so no-shows were marked hours after the grace ended (Dec 23 2026).
       const deadline = new Date(r.no_show_grace_deadline).getTime();
+      if (isNaN(deadline)) continue;
 
-      if (now >= deadline) {
+      if (now >= deadline) autoNoShows.push(r);
+    }
+
+    // Change only these bookings, on the newest copy, and only if they are still
+    // 'upcoming' (staff may have marked them arrived in the meantime). Never write
+    // back the whole list read above: that wiped changes saved in the same second.
+    const ids = new Set(autoNoShows.map((r) => r.id));
+    const flipped: Reservation[] = [];
+    await kvUpdate<Reservation[]>('reservations', [], (list) => {
+      flipped.length = 0;
+      for (const r of list) {
+        if (!ids.has(r.id) || r.status !== 'upcoming' || !r.no_show_grace_deadline) continue;
         r.status = 'no-show';
         r.autoNoShow = true;
         // The client (index.html) surfaces a "Notify" button for this — a background
         // job can't open a wa.me link in anyone's browser, so it can only flag it.
         if (r.source === 'online' && r.phone) r.whatsappNoShowPending = true;
-        reservationsChanged = true;
-        autoNoShows.push(r);
+        flipped.push(r);
       }
-    }
-
-    if (autoNoShows.length) {
-      for (const r of autoNoShows) {
-        const profile = clientProfiles.find((p) => normalizeStr(p.name) === normalizeStr(r.client));
-        if (profile) {
-          profile.noShows = (profile.noShows || 0) + 1;
-          profilesChanged = true;
+      return flipped.length > 0;
+    });
+    if (flipped.length) {
+      await kvUpdate<ClientProfile[]>('clientProfiles', [], (profiles) => {
+        let n = 0;
+        for (const r of flipped) {
+          const profile = profiles.find((p) => normalizeStr(p.name) === normalizeStr(r.client));
+          if (profile) { profile.noShows = (profile.noShows || 0) + 1; n++; }
         }
-      }
+        return n > 0;
+      });
     }
-
-    if (reservationsChanged) await kvSet('reservations', reservations);
-    if (profilesChanged) await kvSet('clientProfiles', clientProfiles);
 
     return new Response(
-      JSON.stringify({ ok: true, checked: reservations.length, autoNoShows: autoNoShows.length }),
+      JSON.stringify({ ok: true, checked: reservations.length, autoNoShows: flipped.length }),
       { headers: { 'Content-Type': 'application/json' } }
     );
   } catch (err) {

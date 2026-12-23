@@ -2488,6 +2488,13 @@ var _sbCache = {};
 
 // ── Async helpers (used at boot) ──
 async function sbGet(key, def) {
+  // Lists merged between devices: refresh through the merge (keeps this device's unsaved
+  // changes; before Dec 23 2026 the 30-second refresh replaced them with the database copy).
+  if (_appReady && (key in _sbCache) && typeof mgTracked === 'function' && mgTracked(key)) {
+    try { await mgRefreshFromServer(key); } catch(e) {}
+    return _sbCache[key];
+  }
+  if (_kvFailed[key] && (key in _sbCache)) return _sbCache[key];   // a save of this key is still waiting: keep it
   try {
     var res = await fetch(SUPABASE_URL + '/rest/v1/spaceco_kv?key=eq.' + encodeURIComponent(key) + '&select=value', {
       headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': 'Bearer ' + SUPABASE_ANON_KEY }
@@ -2679,7 +2686,7 @@ async function bootApp() {
       var rows = await res.json();
       if (!Array.isArray(rows)) break;
       rows.forEach(function(row) {
-        try { _sbCache[row.key] = JSON.parse(row.value); } catch(e){}
+        try { _sbCache[row.key] = JSON.parse(row.value); if (typeof mgSetBase === 'function') mgSetBase(row.key, _sbCache[row.key]); } catch(e){}
       });
       if (rows.length < KV_PAGE) break;
     }
@@ -2801,6 +2808,9 @@ function calcHours(tin,tout){
   if(!tin||!tout)return 0;
   var a=tin.split(':').map(Number),b=tout.split(':').map(Number);
   var diff=(b[0]*60+b[1])-(a[0]*60+a[1]);
+  // Out earlier than in = the stay went past midnight (21:30 -> 00:15 is 2h45),
+  // not 0 hours (found Dec 2026: such checkouts were charged 0 LE).
+  if(diff<0)diff+=1440;
   return diff>0?diff/60:0;
 }
 function fmt12(t){
@@ -8604,7 +8614,7 @@ function getStaffForSlot(dateStr,fromMin,toMin){
 function getFreeSlots(dateStr,room){
   var oh=getOpenHours(dateStr);
   var openStart=timeToMin(oh.start),openEnd=timeToMin(oh.end);
-  var dayRes=reservations.filter(function(r){return r.date===dateStr&&r.room===room;});
+  var dayRes=reservations.filter(function(r){return r.date===dateStr&&r.room===room&&!resFreesRoom(r);});
   var dayBlocks=(roomBlocks||[]).filter(function(b){return b.date===dateStr&&b.room===room;});
   // Merge reservations + blocks into one list of busy ranges, sorted by start
   var busy=dayRes.concat(dayBlocks).map(function(x){return {from:timeToMin(x.from),to:timeToMin(x.to)};});
@@ -8690,6 +8700,9 @@ function checkResConflict(){
   }
 }
 
+// Bookings that no longer hold their room: no-show (the app writes 'no_show', the
+// server's automatic check writes 'no-show'), cancelled, rejected, declined.
+function resFreesRoom(r){var s=String((r&&r.status)||'');return s==='no_show'||s==='no-show'||s==='cancelled'||s==='rejected'||s==='declined';}
 function hasConflict(date,room,from,to,excludeId){
   var fs=timeToMin(from),fe=timeToMin(to);
   var resConflict=reservations.some(function(r){
@@ -8699,7 +8712,7 @@ function hasConflict(date,room,from,to,excludeId){
     // which removes the row entirely via deleteReservation) but must not go
     // on blocking the room from being rebooked — "room becomes available
     // immediately" only holds if conflict-checking actually excludes it.
-    if(r.status==='no_show')return false;
+    if(resFreesRoom(r))return false;
     var rs=timeToMin(r.from),re=timeToMin(r.to);
     return fs<re&&fe>rs;
   });
@@ -8720,7 +8733,7 @@ function getConflictDetail(date,room,from,to,excludeId){
   var resHit=reservations.find(function(r){
     if(r.id===excludeId)return false;
     if(r.date!==date||r.room!==room)return false;
-    if(r.status==='no_show')return false;
+    if(resFreesRoom(r))return false;
     var rs=timeToMin(r.from),re=timeToMin(r.to);
     return fs<re&&fe>rs;
   });
@@ -8915,6 +8928,8 @@ function buildBookingRejectMessage(r){
 function acceptReservation(id){
   var r=reservations.find(function(x){return x.id===id;});
   if(!r)return;
+  var clash=getConflictDetail(r.date,r.room,r.from,r.to,r.id);
+  if(clash&&!confirm(r.client+'\'s request clashes: '+formatConflictDetail(clash)+'.\n\nAccept it anyway?'))return;
   r.status='upcoming';
   r.no_show_grace_deadline=new Date(computeGraceDeadline(r.date,r.from)).toISOString();
   r.grace_extensions_used=0;
@@ -8985,8 +9000,8 @@ function saveRoomBlock(){
   if(dateTo<dateFrom){showToast('End date must be on or after the start date',true);return;}
 
   var newBlocks=[];
-  var cursor=new Date(dateFrom+'T00:00:00');
-  var end=new Date(dateTo+'T00:00:00');
+  var cursor=new Date(dateFrom+'T12:00:00');   // noon: see previewRecurring (clock change)
+  var end=new Date(dateTo+'T12:00:00');
   while(cursor<=end){
     var dStr=cursor.getFullYear()+'-'+String(cursor.getMonth()+1).padStart(2,'0')+'-'+String(cursor.getDate()).padStart(2,'0');
     var oh=getOpenHours(dStr);
@@ -10056,7 +10071,7 @@ function restoreBinItem(binId){
   recycleBin=loadData('recycleBin',[]);
   var item=recycleBin.find(function(i){return i.binId===binId;});
   if(!item)return;
-  performRestore(item);
+  if(performRestore(item)===false)return;   // staff chose not to restore (clash)
   recycleBin=recycleBin.filter(function(i){return i.binId!==binId;});
   saveData('recycleBin',recycleBin);
   updateBinBadge();
@@ -10126,6 +10141,8 @@ function performRestore(item){
       break;
     case 'reservation':
       if(!reservations.find(function(r){return r.id===item.data.id;})){
+        var d0=item.data,clash=d0&&!resFreesRoom(d0)?getConflictDetail(d0.date,d0.room,d0.from,d0.to,d0.id):null;
+        if(clash&&!confirm('Restoring '+(d0.client||'this booking')+' ('+d0.room+', '+d0.date+') clashes: '+formatConflictDetail(clash)+'.\n\nRestore it anyway?'))return false;
         reservations.push(item.data);
         saveData('reservations',reservations);
       }
@@ -10167,9 +10184,9 @@ function bulkRestore(){
   var ids=getSelectedBinIds();
   if(!ids.length)return;
   recycleBin=loadData('recycleBin',[]);
-  ids.forEach(function(id){
+  ids=ids.filter(function(id){
     var item=recycleBin.find(function(i){return i.binId===id;});
-    if(item)performRestore(item);
+    return !(item&&performRestore(item)===false);   // left in the bin when staff chose not to restore (clash)
   });
   recycleBin=recycleBin.filter(function(i){return ids.indexOf(i.binId)===-1;});
   saveData('recycleBin',recycleBin);
@@ -10918,7 +10935,9 @@ function previewRecurring(){
   lines.forEach(function(line, li){
     // Local dates (not UTC): with new Date('YYYY-MM-DD') + toISOString every date after Egypt's
     // clocks go forward (last Friday of April) was saved one day early (found Dec 2026).
-    var startD = new Date(line.from+'T00:00:00'), endD = new Date(line.to+'T00:00:00');
+    // Noon, not midnight: on the clock-change night (last Friday of April) midnight does not exist,
+    // the browser moves it to 01:00, and the last day of the range was skipped (found Dec 23 2026).
+    var startD = new Date(line.from+'T12:00:00'), endD = new Date(line.to+'T12:00:00');
     var cur = new Date(startD);
     while(cur <= endD){
       if(line.days.indexOf(cur.getDay()) !== -1){
@@ -10997,7 +11016,18 @@ function buildRecurringConfirmMessage(p){
 function saveRecurring(){
   var p = window._rcrPreview;
   if(!p) return;
-  var toBook = p.items.filter(function(x){return !x.conflict;});
+  // Check again at save time (bookings may have arrived since the preview), against the
+  // other sessions of this same batch, and against opening hours (found Dec 2026).
+  var accepted = [], skipped = [];
+  p.items.forEach(function(x){
+    if(x.conflict) return;
+    var why = getConflictDetail(x.date, x.room, x.tFrom, x.tTo, null) ? 'already booked' : '';
+    if(!why && accepted.some(function(a){return a.date===x.date && a.room===x.room && timeToMin(x.tFrom)<timeToMin(a.tTo) && timeToMin(x.tTo)>timeToMin(a.tFrom);})) why = 'clashes with another session in this list';
+    if(!why){var oh=getOpenHours(x.date); if(timeToMin(x.tFrom)<timeToMin(oh.start)||timeToMin(x.tTo)>timeToMin(oh.end)) why='outside opening hours ('+fmt12(oh.start)+'–'+fmt12(oh.end)+')';}
+    if(why) skipped.push(x.date+' '+fmt12(x.tFrom)+'–'+fmt12(x.tTo)+': '+why); else accepted.push(x);
+  });
+  if(skipped.length && !confirm(skipped.length+' session'+(skipped.length===1?'':'s')+' will be skipped:\n\n'+skipped.slice(0,12).join('\n')+(skipped.length>12?'\n…':'')+'\n\nBook the other '+accepted.length+'?')) return;
+  var toBook = accepted;
   toBook.forEach(function(it){
     reservations.push({
       id: 'rv_' + Date.now() + '_' + Math.random().toString(36).substr(2,5),
@@ -15190,7 +15220,32 @@ function mgIds(v){
   return null;
 }
 function mgTracked(key){return MG_LISTS.indexOf(key)!==-1||MG_MAPS.indexOf(key)!==-1;}
-function mgSetBase(key,v){if(!mgTracked(key))return;var ids=mgIds(v);if(ids)_mgBase[key]=ids;}
+// What this device last saw in the database, record by record (id -> JSON text), so a
+// merge can tell "changed here", "changed on another device" and "changed on both"
+// apart (found Dec 23 2026: a device's older copy of a record always won).
+function mgSnap(v){
+  if(Array.isArray(v)){var o={};for(var i=0;i<v.length;i++){var k=mgIdOf(v[i]);if(k===null)return null;o[k]=JSON.stringify(v[i]);}return o;}
+  if(v&&typeof v==='object'){var m={};Object.keys(v).forEach(function(k){m[k]=JSON.stringify(v[k]);});return m;}
+  return null;
+}
+function mgSetBase(key,v){if(!mgTracked(key))return;var sn=mgSnap(v);if(sn)_mgBase[key]=sn;}
+// Mark records this device changed since it last saw the database, so the newer
+// edit wins when two devices changed the same record.
+function mgStamp(key,local){
+  var base=_mgBase[key];if(!base)return;
+  var now=new Date().toISOString();
+  var one=function(k,x){if(!x||typeof x!=='object'||Array.isArray(x))return;if(base[k]!==undefined&&JSON.stringify(x)===base[k])return;x._at=now;};
+  if(Array.isArray(local))local.forEach(function(x){var k=mgIdOf(x);if(k!==null)one(k,x);});
+  else if(local&&typeof local==='object')Object.keys(local).forEach(function(k){one(k,local[k]);});
+}
+// Same record on both sides: keep the side that changed; when both changed, the newer edit.
+function mgPick(b,x,y){
+  var lj=JSON.stringify(x),rj=JSON.stringify(y);
+  if(lj===rj)return x;
+  if(typeof b==='string'){if(lj===b)return y;if(rj===b)return x;}
+  var xa=(x&&typeof x==='object'&&x._at)||'',ya=(y&&typeof y==='object'&&y._at)||'';
+  return ya>xa?y:x;
+}
 
 // Remember what this device has seen from the database (boot load, refreshes).
 var _mgRawFetch=window.fetch.bind(window);
@@ -15199,7 +15254,7 @@ window.fetch=function(url,opt){
   try{
     var u=typeof url==='string'?url:(url&&url.url)||'';
     var m=(opt&&opt.method)||'GET';
-    if(m==='GET'&&u.indexOf('/rest/v1/spaceco_kv')!==-1&&u.indexOf('like.audit')===-1){
+    if(false&&m==='GET'&&u.indexOf('/rest/v1/spaceco_kv')!==-1&&u.indexOf('like.audit')===-1){   // base is now set where the copy is replaced (Dec 23 2026)
       var km=/key=eq\.([^&]+)/.exec(u),one=km?decodeURIComponent(km[1]):null;
       p.then(function(r){
         if(!r||!r.ok)return;
@@ -15221,26 +15276,32 @@ function mgMergeList(base,local,remote){
   var lIds=mgIds(local),rIds=mgIds(remote);
   if(!lIds||!rIds)return null;
   base=base||{};
-  var out=[],added=0,removed=0;
+  var out=[],added=0,removed=0,updated=0,rBy={};
+  remote.forEach(function(x){rBy[mgIdOf(x)]=x;});
   local.forEach(function(x){
     var k=mgIdOf(x);
-    if(!rIds[k]&&base[k]){removed++;return;}     // the other device removed it
-    out.push(x);
+    if(!rIds[k]){if(base[k]){removed++;return;}out.push(x);return;}   // the other device removed it
+    var y=mgPick(base[k],x,rBy[k]);
+    if(y!==x)updated++;                            // changed on the other device
+    out.push(y);
   });
   remote.forEach(function(x){
     var k=mgIdOf(x);
     if(lIds[k]||base[k])return;                    // already here, or this device removed it
     out.push(x);added++;                           // new from the other device
   });
-  return {list:out,added:added,removed:removed};
+  return {list:out,added:added,removed:removed,updated:updated};
 }
 function mgMergeMap(base,local,remote){
   if(!local||!remote||typeof local!=='object'||typeof remote!=='object')return null;
   base=base||{};
-  var out={},added=0,removed=0;
-  Object.keys(local).forEach(function(k){if(!(k in remote)&&base[k]){removed++;return;}out[k]=local[k];});
+  var out={},added=0,removed=0,updated=0;
+  Object.keys(local).forEach(function(k){
+    if(!(k in remote)){if(base[k]){removed++;return;}out[k]=local[k];return;}
+    var y=mgPick(base[k],local[k],remote[k]);if(y!==local[k])updated++;out[k]=y;
+  });
   Object.keys(remote).forEach(function(k){if(k in local||base[k])return;out[k]=remote[k];added++;});
-  return {map:out,added:added,removed:removed};
+  return {map:out,added:added,removed:removed,updated:updated};
 }
 
 // Write a value (one upsert); true only when the database confirmed it.
@@ -15256,14 +15317,33 @@ sbSet=function(key,val){
   _mgQueue[key]=run.catch(function(){});
   return run;
 };
+// spaceco_kv.version (added by sql/06_kv_version.sql) goes up by one on every change.
+// Until that column exists the app saves the old way.
+var _mgVer={},_mgHasVer=true;
+async function mgWriteIfSame(key,val){
+  if(!_mgHasVer||_mgVer[key]===undefined)return null;
+  _sbCache[key]=val;
+  try{localStorage.setItem('spaceco_'+key,JSON.stringify(val));}catch(e){}
+  try{
+    var r=await _mgRawFetch(SUPABASE_URL+'/rest/v1/spaceco_kv?key=eq.'+encodeURIComponent(key)+'&version=eq.'+_mgVer[key]+'&select=version',{
+      method:'PATCH',headers:{apikey:SUPABASE_ANON_KEY,Authorization:'Bearer '+SUPABASE_ANON_KEY,'Content-Type':'application/json',Prefer:'return=representation'},
+      body:JSON.stringify({value:JSON.stringify(val)})});
+    if(!r.ok){kvNoteResult(key,false);return false;}
+    var rows=await r.json();
+    if(!Array.isArray(rows)||!rows.length)return 'changed';
+    _mgVer[key]=rows[0].version;kvNoteResult(key,true);return true;
+  }catch(e){kvNoteResult(key,false);return false;}
+}
 async function mgReadRemote(key){
   // Saves are single upserts now, but older app versions on other devices may still be mid-save: look again.
   for(var i=0;i<3;i++){
     try{
-      var r=await _mgRawFetch(SUPABASE_URL+'/rest/v1/spaceco_kv?key=eq.'+encodeURIComponent(key)+'&select=value',{headers:{apikey:SUPABASE_ANON_KEY,Authorization:'Bearer '+SUPABASE_ANON_KEY}});
+      var r=await _mgRawFetch(SUPABASE_URL+'/rest/v1/spaceco_kv?key=eq.'+encodeURIComponent(key)+'&select='+(_mgHasVer?'value,version':'value'),{headers:{apikey:SUPABASE_ANON_KEY,Authorization:'Bearer '+SUPABASE_ANON_KEY}});
+      if(!r.ok&&_mgHasVer&&r.status===400){_mgHasVer=false;i--;continue;}   // no version column yet
       if(!r.ok)return null;
       var rows=await r.json();
-      if(Array.isArray(rows)&&rows.length&&rows[0].value!==null)return JSON.parse(rows[0].value);
+      if(Array.isArray(rows)&&rows.length&&rows[0].value!==null){if(_mgHasVer&&rows[0].version!==undefined&&rows[0].version!==null)_mgVer[key]=rows[0].version;else delete _mgVer[key];return JSON.parse(rows[0].value);}
+      if(Array.isArray(rows)&&!rows.length)delete _mgVer[key];
     }catch(e){return null;}
     await new Promise(function(res){setTimeout(res,300);});
   }
@@ -15281,32 +15361,37 @@ function mgMergeInto(key,local,remote){
     if(m){
       // safety: never let a merge remove a large part of this device's list
       if(m.removed>Math.max(5,local.length*0.2)){console.warn('merge would remove',m.removed,'from',key,'— kept them');m=mgMergeList({},local,remote);}
-      if(m.added||m.removed){local.length=0;m.list.forEach(function(x){local.push(x);});}
-      added=m.added;removed=m.removed;
+      if(m.added||m.removed||m.updated){local.length=0;m.list.forEach(function(x){local.push(x);});}
+      added=m.added;removed=m.removed+m.updated;
     }
   }else if(MG_MAPS.indexOf(key)!==-1){
     var mm=mgMergeMap(base,local,remote);
-    if(mm&&(mm.added||mm.removed)){
+    if(mm&&(mm.added||mm.removed||mm.updated)){
       if(mm.removed>Math.max(3,Object.keys(local).length*0.2))mm=mgMergeMap({},local,remote);
       Object.keys(local).forEach(function(k){if(!(k in mm.map))delete local[k];});
       Object.keys(mm.map).forEach(function(k){local[k]=mm.map[k];});
-      added=mm.added;removed=mm.removed;
+      added=mm.added;removed=mm.removed+mm.updated;
     }
   }
   return added+removed;
 }
 async function mgSaveMerged(key){
   var changed=0,ok=false,written=null;
-  for(var attempt=0;attempt<3;attempt++){
+  for(var attempt=0;attempt<5;attempt++){
     var remote=await mgReadRemote(key);
     var local=_sbCache[key];                        // the newest copy on this device
     if(local===undefined)return;
-    if(remote!==null)changed+=mgMergeInto(key,local,remote);   // unreadable → plain save, never "everything deleted"
+    mgStamp(key,local);
+    if(remote!==null){changed+=mgMergeInto(key,local,remote);mgSetBase(key,remote);}   // unreadable → plain save, never "everything deleted"
     // Remember exactly which records this write sends. A record added while the write is
     // on its way (a 2nd checkout a moment later) is NOT in the database yet; counting it as
     // "known" made the next save think another device had deleted it, and drop it (8 Dec 2026).
-    written=mgIds(local);
-    ok=await mgWrite(key,local);
+    written=mgSnap(local);
+    // Only write if nobody saved this key since we read it (a web booking, another device,
+    // the no-show check). If someone did, read and merge again (Dec 23 2026).
+    var cw=(remote!==null&&attempt<4)?await mgWriteIfSame(key,local):null;
+    if(cw==='changed')continue;
+    ok=cw===null?await mgWrite(key,local):cw;
     if(!ok||remote===null)break;
     // another device may have saved at the same moment: check, and merge again if so
     await new Promise(function(res){setTimeout(res,250+Math.random()*250);});
@@ -17800,6 +17885,11 @@ function undoReservationStatus(id){
   var was=resSt(r);
   document.getElementById('confirm-modal-msg').textContent='Set '+r.client+'\'s booking back to "Upcoming"? ('+(was==='no_show'?'it is marked as No-show':'it is marked as Arrived')+')';
   document.getElementById('confirm-delete-btn').onclick=function(){
+    if(was==='no_show'){
+      // a no-show frees the room, so it may have been booked again since
+      var clash=getConflictDetail(r.date,r.room,r.from,r.to,r.id);
+      if(clash&&!confirm('The room has been booked again since: '+formatConflictDetail(clash)+'.\n\nSet it back to Upcoming anyway?'))return;
+    }
     r.status='upcoming';
     // stop the automatic grace check from flipping it straight back
     delete r.no_show_grace_deadline;delete r.autoNoShow;
