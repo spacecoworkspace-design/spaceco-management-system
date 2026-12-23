@@ -1405,7 +1405,7 @@
     <div style="display:flex;gap:10px;flex-wrap:wrap;">
       <button class="btn btn-outline" onclick="printLockerHandoverBlank()">🔐 نموذج استلام خزانة ومفتاح</button>
       <button class="btn btn-outline" onclick="printAcademyBookingBlank()">🎓 طلب حجز قاعة بباقة ساعات + قواعد المكان</button>
-      <button class="btn btn-outline" onclick="printDinallizaRules()">🎨 قواعد غرفة الرسم (دينالليزا)</button>
+      <button class="btn btn-outline" onclick="printDinallizaBookingBlank()">🎨 طلب حجز قاعة (نسخة دينالليزا)</button>
     </div>
   </div>
   <div id="doc-archive-note" style="display:none;font-size:12px;color:var(--text3);margin-bottom:10px;">📦 Archived papers: kept here, not in use. Press ♻ Restore to bring one back.</div>
@@ -12648,8 +12648,8 @@ function lkTerm(lang){
 
 // ============================================================
 // SPACECO PAPERS (Arabic) — the locker & key handover form and the academy
-// room booking request (+ place rules for clients, or Dinalliza's own Drawing
-// Room rules). Owner's rule: these papers never use the word
+// room booking request (+ place rules for clients; Dinalliza's copy has more
+// rules merged in). Owner's rule: these papers never use the word
 // "contract" (عقد) and say they can't be used for a commercial register or a
 // tax card. Each prints blank (Document Safe) or filled from the app's records
 // (a locker booking, or the academy renewal window).
@@ -12675,6 +12675,8 @@ function scpLogo(){
 var SCP_CSS='<style>'
   +'.scp{direction:rtl;text-align:right;font-family:"Cairo",sans-serif;color:#334155;font-size:11.5px;line-height:1.5;}'
   +'.scp *{box-sizing:border-box;}'
+  +'.scp-pg{display:block;box-sizing:border-box;height:calc(100vh - 1px);overflow:hidden;padding:14mm;break-after:page;page-break-after:always;}'
+  +'.scp-pg:last-child{break-after:auto;page-break-after:auto;}'
   +'.scp .hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:8px;}'
   +'.scp .eb{font-family:"Sora",sans-serif;font-size:8.5px;letter-spacing:2px;color:#6366f1;font-weight:600;direction:ltr;text-align:left;}'
   +'.scp h1{font-size:19px;color:#0f172a;margin:2px 0 0;font-weight:700;}'
@@ -12718,9 +12720,13 @@ function scpSig(a,b){
   var cell=function(t){return '<td><div style="font-weight:700;color:#0f172a;">'+t+'</div><div class="sr">الاسم: <span></span></div><div class="sr">التوقيع: <span></span></div></td>';};
   return '<table class="sig"><tr>'+cell(a)+cell(b)+'</tr></table>';
 }
+// Each paper page is its own sheet-sized box (like Document Safe pages), so the
+// app's margin table isn't used and Chrome never adds an empty page between them.
+var SCP_PB='<!--scp-page-->';
 function scpPrint(html){
   var pa=document.getElementById('print-area');if(!pa)return;
-  pa.innerHTML=SCP_CSS+'<div class="scp">'+html+'</div>';
+  var pages=String(html).split(SCP_PB).filter(function(x){return x.trim();});
+  pa.innerHTML=SCP_CSS+'<div class="doc-pages scp">'+pages.map(function(pg){return '<section class="scp-pg">'+pg+'</section>';}).join('')+'</div>';
   window.print();
 }
 
@@ -12842,10 +12848,9 @@ function printAcademyBookingPaper(key){
     name:a.name,phone:v('renew-phone')||a.phone||'',room:a.room,daily:acIsDaily(a),units:units,cost:cost,
     method:v('renew-payment'),start:start,end:end,locker:(typeof lkPaperLocker==='function'?lkPaperLocker():null),
     schedule:scpAcademySchedule(key)
-  })+(scpIsDinalliza(a)?scpDinaHtml(true):scpRulesHtml()));
+  })+scpRulesHtml(scpIsDinalliza(a)));
 }
 // ── Place rules for clients (2 pages, printed after the booking request) ──
-var SCP_PB='<div class="print-page-break" style="break-before:page;page-break-before:always;"></div>';
 var SCP_RULES=[
  ['مواعيد العمل',['سبيس كو مفتوح من السبت إلى الخميس من 9 صباحًا حتى 11 مساءً، ويوم الجمعة من 11 صباحًا حتى 11 مساءً.','تبدأ الحصص وتنتهي داخل مواعيد العمل فقط، ولا تمتد أي حصة بعد 11 مساءً.','في الإجازات الرسمية والمواسم (مثل رمضان) قد تتغير المواعيد، ونبلغ العميل بها مسبقًا.']],
  ['الحضور وتسجيل الحصة',['يسجّل الاستقبال وقت دخول وخروج كل حصة في سيستم سبيس كو، وتُخصم الساعات (أو الأيام) من الباقة حسب المسجّل.','عند اقتراب انتهاء الباقة نبلغ العميل لتجديدها.','يخرج المدرس والطلاب من القاعة في ميعاد انتهاء الحصة.','يدخل المدرس القاعة قبل موعد الحصة بـ 10 دقائق على الأكثر إذا كانت القاعة فاضية.','إذا لم يحضر المدرس، تُحسب الحصة من الباقة ما لم يبلغنا العميل بالإلغاء قبل موعدها بـ <span class="b"></span> ساعة على الأقل.']],
@@ -12858,66 +12863,64 @@ var SCP_RULES=[
  ['الاسم والدعاية والتصوير',['لا يُستخدم اسم سبيس كو أو عنوانها في أي ورق رسمي للعميل أو كمقر له.','تصوير الحصص داخل القاعة مسموح للعميل لطلابه، وتصوير باقي أماكن سبيس كو أو نشره يكون بعد موافقة الإدارة.','لا تُعلّق إعلانات أو لافتات للعميل داخل سبيس كو إلا بموافقة الإدارة.']],
  ['السلامة',['في أي طارئ (حريق، إصابة، انقطاع كهرباء) يُبلَّغ الاستقبال فورًا، ويُتبع توجيه فريق العمل وأمن المول.','ممنوع إدخال أي مواد قابلة للاشتعال أو خطرة، أو أي شيء مخالف للقانون، إلى سبيس كو.']]
 ];
-function scpRulesSection(i){
+// Dinalliza's copy of the booking paper: same title and look, with their extra rules
+// merged into the same sections (rule texts below replace or add to the general ones).
+var SCP_RULES_DINA_EXTRA={
+ 0:{add:['الغرفة مخصصة للاستخدام الشهري، ومواعيد استخدامها يوميًا من الساعة 2:30 ظهرًا حتى 9:00 مساءً، ما عدا يومي الجمعة والاثنين.']},
+ 2:{replace:{2:'لا يجوز نقل الأثاث أو المعدات خارج القاعة أو تغيير ترتيبها بشكل دائم دون الرجوع إلى الإدارة.'},
+    add:['يُرجى الحفاظ على جميع الأثاث والمكاتب والكراسي والأجهزة ومحتويات القاعة، وعدم استخدامها بطريقة قد تؤدي إلى تلفها.',
+         'يُمنع الكتابة أو الرسم أو لصق أي مواد على الحوائط أو الأبواب أو الأثاث، كما يُمنع الحفر أو استخدام المسامير أو إجراء أي تعديل داخل القاعة دون موافقة الإدارة مسبقًا.',
+         'لا يجوز مشاركة القاعة أو إتاحتها للغير أو السماح لأشخاص آخرين باستخدامها بشكل مستقل دون موافقة الإدارة.']},
+ 3:{replace:{3:'يُسمح باستقبال الزوار لأغراض العمل فقط، ويمر أي زائر على الاستقبال أولًا، والعميل مسؤول عن تصرفاتهم والتزامهم بقواعد المكان.'},
+    add:['يُمنع انتظار الزوار وأولياء الأمور أو تجمعهم في المساحات المشتركة أو الممرات بصورة تُعطّل استخدامها أو تسبب إزعاجًا للآخرين.']},
+ 4:{add:['يجب الالتزام بمستوى صوت مناسب داخل القاعة، بما في ذلك أثناء المكالمات والاجتماعات، بما لا يؤثر على باقي مستخدمي مساحة العمل المشتركة.']},
+ 5:{add:['يُمنع التدخين داخل القاعة، كما يُمنع أي استخدام ينتج عنه روائح قوية أو يؤدي إلى اتساخ أو تلف المكان.']},
+ 6:{replace:{0:'يجب الحفاظ على نظافة وترتيب القاعة طوال فترة الاستخدام، وتركها يوميًا نظيفة ومرتبة بعد الانتهاء من العمل.',
+             2:'أي تلف أو كسر أو ضرر ناتج عن سوء الاستخدام أو عن العاملين مع العميل أو طلابه أو زواره، يكون العميل مسؤولًا عن تكلفة إصلاحه أو استبداله.'},
+    add:['تُسلَّم القاعة عند انتهاء فترة الاستخدام بنفس مستوى النظافة والترتيب والحالة التي تم استلامها بها.',
+         'أدوات النظافة مسؤولية العميل الكاملة أثناء المدة المخصصة له.',
+         'عند مغادرة القاعة يجب التأكد من إطفاء الإضاءة والتكييف والأجهزة الكهربائية، وإغلاق القاعة بالطريقة المحددة من الإدارة.']},
+ 7:{replace:{0:'العميل مسؤول عن متعلقاته، وسبيس كو غير مسؤولة عن فقدان أو تلف المتعلقات المتروكة داخل القاعة أو الخزانة. ما يُنسى يُحفظ في الاستقبال.',
+             2:'تُحفظ جميع المتعلقات والأدوات والأوراق والخامات وأغراض العمل داخل الخزانة المخصصة، ولا تُترك أي أغراض مبعثرة داخل القاعة أو في المساحات المشتركة.'},
+    add:['الخزانة المخصصة للعميل (XL1) مقدَّمة من سبيس كو مجانًا، وتُستخدم لحفظ أدوات وأغراض العمل فقط.',
+         'في حالة تسليم مفتاح للقاعة، يكون العميل مسؤولًا عنه، ولا يجوز عمل نسخة منه أو تسليمه لأي شخص آخر دون موافقة الإدارة.']},
+ 9:{add:['القاعة مخصصة للعمل فقط، وتُستخدم بطريقة تحافظ على المكان ومحتوياته، ويُمنع أي نشاط غير قانوني أو يسبب إزعاجًا لباقي مستخدمي المكان.']}
+};
+var SCP_RULES_END='مخالفة هذه القواعد بشكل متكرر تعطي إدارة سبيس كو الحق في وقف الحجز بعد إبلاغ العميل.';
+var SCP_RULES_END_DINA='في حالة تكرار عدم الالتزام بالنظافة أو سوء استخدام القاعة أو مخالفة القواعد، يحق لإدارة سبيس كو إيقاف الاستخدام أو عدم تجديد الباقة الشهرية، بعد إبلاغ العميل.';
+function scpRuleItems(i,dina){
+  var items=SCP_RULES[i][1].slice(),x=dina?SCP_RULES_DINA_EXTRA[i]:null;
+  if(x){if(x.replace)Object.keys(x.replace).forEach(function(k){items[k]=x.replace[k];});if(x.add)items=items.concat(x.add);}
+  return items;
+}
+function scpRulesSection(i,dina){
   var sec=SCP_RULES[i],h='<h2><span class="n">'+(i+1)+'</span>'+sec[0]+'</h2>';
   if(sec[2])h+='<table class="g"><tr><th>القاعة</th><th>أقصى عدد</th></tr>'
     +'<tr><td>غرفة 4 أشخاص (1) و(2)</td><td>4 أفراد</td></tr><tr><td>غرفة 6 أشخاص</td><td>6 أفراد</td></tr>'
     +'<tr><td>غرفة 8 أشخاص</td><td>8 أفراد</td></tr><tr><td>قاعة المحاضرات</td><td>25 فردًا</td></tr><tr><td>غرفة الرسم</td><td>حسب الحجز</td></tr></table>';
-  return h+'<ul>'+sec[1].map(function(t){return '<li>'+t+'</li>';}).join('')+'</ul>';
+  return h+'<ul>'+scpRuleItems(i,dina).map(function(t){return '<li>'+t+'</li>';}).join('')+'</ul>';
 }
-function scpRulesHtml(){
+// dina=true: Dinalliza's copy (more rules, 3 pages of rules instead of 2; same look).
+function scpRulesHtml(dina){
   var meta='جزء من طلب حجز قاعة بباقة ساعات شهرية · رقم الطلب: '+scpV('');
-  var p1='',p2='';for(var i=0;i<4;i++)p1+=scpRulesSection(i);for(var j=4;j<SCP_RULES.length;j++)p2+=scpRulesSection(j);
-  return SCP_PB+scpHead('SPACECO WORKSPACE · CLIENTS','قواعد المكان للعملاء',meta)
-  +'<p>هذه القواعد تخص العميل ومدرّسيه وطلابه وأي زائر يأتي معهم، وهي جزء من طلب الحجز. يرجى قراءتها وشرحها للمدرسين قبل أول حصة.</p>'
-  +p1+scpFoot('SC-AC-01 · قواعد المكان (1 من 2)')
-  +SCP_PB+scpHead('SPACECO WORKSPACE · CLIENTS','قواعد المكان للعملاء (تابع)',meta)+p2
-  +'<div class="box">مخالفة هذه القواعد بشكل متكرر تعطي إدارة سبيس كو الحق في وقف الحجز بعد إبلاغ العميل.</div>'
-  +'<div class="ack"><span class="cb"></span>نقر بأننا قرأنا قواعد المكان وشرحناها للمدرسين، ونلتزم بها.</div>'
-  +scpSig('عن إدارة سبيس كو','عن العميل')
-  +scpFoot('SC-AC-01 · قواعد المكان (2 من 2)');
+  var split=dina?[[0,4],[4,7],[7,10]]:[[0,4],[4,10]],n=split.length,out='';
+  split.forEach(function(r,pi){
+    var body='';for(var i=r[0];i<r[1];i++)body+=scpRulesSection(i,dina);
+    out+=SCP_PB+scpHead('SPACECO WORKSPACE · CLIENTS','قواعد المكان للعملاء'+(pi?' (تابع)':''),meta)
+      +(pi?'':'<p>هذه القواعد تخص العميل ومدرّسيه وطلابه وأي زائر يأتي معهم، وهي جزء من طلب الحجز. يرجى قراءتها وشرحها للمدرسين قبل أول حصة.</p>')
+      +body
+      +(pi===n-1?'<div class="box">'+(dina?SCP_RULES_END_DINA:SCP_RULES_END)+'</div>'
+        +'<div class="ack"><span class="cb"></span>نقر بأننا قرأنا قواعد المكان وشرحناها للمدرسين، ونلتزم بها.</div>'
+        +scpSig('عن إدارة سبيس كو','عن العميل'):'')
+      +scpFoot('SC-AC-01 · قواعد المكان ('+(pi+1)+' من '+n+')');
+  });
+  return out;
 }
 
-// ── Dinalliza: special Drawing Room rules (from their 9 Oct 2026 paper; locker XL1 is free) ──
-var SCP_DINA_RULES=[
- 'الغرفة مخصصة للاستخدام الشهري، ومواعيد الاستخدام يوميًا من الساعة 2:30 ظهرًا حتى 9:00 مساءً، ما عدا يومي الجمعة والاثنين.',
- 'الغرفة مخصصة للعمل فقط، ويجب استخدامها بطريقة تحافظ على المكان ومحتوياته، ويُمنع أي نشاط غير قانوني أو يسبب إزعاجًا لباقي مستخدمي المكان.',
- 'يجب الحفاظ على نظافة وترتيب الغرفة طوال فترة الاستخدام، وتركها يوميًا نظيفة ومرتبة بعد الانتهاء من العمل.',
- 'يجب تسليم الغرفة عند انتهاء فترة الاستخدام بنفس مستوى النظافة والترتيب والحالة التي تم استلامها بها.',
- 'يجب حفظ جميع المتعلقات الشخصية والأدوات والأوراق والخامات وأغراض العمل داخل اللوكر المخصص، وعدم ترك أي أغراض شخصية أو متعلقات مبعثرة داخل الغرفة أو في المساحات المشتركة.',
- 'يُرجى الحفاظ على جميع الأثاث والمكاتب والكراسي والأجهزة ومحتويات الغرفة، وعدم استخدامها بطريقة قد تؤدي إلى تلفها.',
- 'أي تلف أو كسر أو ضرر ناتج عن سوء الاستخدام أو عن العاملين مع المستخدم أو زواره، يكون المستخدم مسؤولًا عن تكلفة إصلاحه أو استبداله.',
- 'يُمنع الكتابة أو الرسم أو لصق أي مواد على الحوائط أو الأبواب أو الأثاث، كما يُمنع الحفر أو استخدام المسامير أو إجراء أي تعديل داخل الغرفة دون موافقة الإدارة مسبقًا.',
- 'لا يجوز نقل الأثاث أو المعدات خارج الغرفة أو تغيير ترتيبها بشكل دائم دون الرجوع إلى الإدارة.',
- 'في حالة تسليم مفتاح للغرفة، يكون المستخدم مسؤولًا عنه، ولا يجوز عمل نسخة منه أو تسليمه لأي شخص آخر دون موافقة الإدارة.',
- 'يُسمح باستقبال الزوار لأغراض العمل فقط، ويكون المستخدم مسؤولًا عن تصرفاتهم والتزامهم بقواعد المكان.',
- 'يُمنع انتظار الزوار وأولياء الأمور أو تجمعهم في المساحات المشتركة أو الممرات بصورة تُعطّل استخدامها أو تسبب إزعاجًا للآخرين.',
- 'يجب الالتزام بمستوى صوت مناسب داخل الغرفة، بما في ذلك أثناء المكالمات والاجتماعات، بما لا يؤثر على باقي مستخدمي مساحة العمل المشتركة.',
- 'لا يجوز مشاركة الغرفة أو إتاحتها للغير أو السماح لأشخاص آخرين باستخدامها بشكل مستقل دون موافقة الإدارة.',
- 'المستخدم مسؤول عن متعلقاته الشخصية، والإدارة غير مسؤولة عن فقدان أو تلف المتعلقات التي يتم تركها داخل الغرفة أو اللوكر.',
- 'عند مغادرة الغرفة يجب التأكد من إطفاء الإضاءة والتكييف والأجهزة الكهربائية، وإغلاق الغرفة بالطريقة المحددة من الإدارة.',
- 'يُمنع التدخين داخل الغرفة، كما يُمنع أي استخدام ينتج عنه روائح قوية أو يؤدي إلى اتساخ أو تلف المكان.',
- 'في حالة تكرار عدم الالتزام بالنظافة أو سوء استخدام الغرفة أو مخالفة القواعد، يحق للإدارة إيقاف الاستخدام أو عدم تجديد الاشتراك الشهري.',
- 'اللوكر الخاص بحضراتكم (XL1) مقدَّم من سبيس كو مجانًا، ويُستخدم لحفظ أدوات وأغراض العمل فقط.',
- 'أدوات النظافة مسؤولية حضراتكم الكاملة أثناء المدة المخصصة لكم.'
-];
 function scpIsDinalliza(a){return !!a&&/dinal/i.test(String(a.name||''));}
-function scpDinaHtml(leadBreak){
-  var meta='العميل: <b>دينالليزا</b> (Dinalliza Art Academy) &nbsp;·&nbsp; سارية اعتبارًا من: '+scpV('',110);
-  var ol=function(from,to){return '<ol start="'+(from+1)+'" style="font-size:11.5px;">'+SCP_DINA_RULES.slice(from,to).map(function(r){return '<li style="margin-bottom:4px;">'+r+'</li>';}).join('')+'</ol>';};
-  return (leadBreak?SCP_PB:'')+scpHead('SPACECO WORKSPACE · DRAWING ROOM','قواعد استخدام غرفة الرسم',meta)
-  +'<div class="box" style="margin-bottom:6px;">يُرجى الالتزام بالقواعد التالية للحفاظ على الغرفة وعلى بيئة العمل داخل مساحة سبيس كو.</div>'
-  +ol(0,13)+scpFoot('SC-DR-01 · قواعد غرفة الرسم (1 من 2)')
-  +SCP_PB+scpHead('SPACECO WORKSPACE · DRAWING ROOM','قواعد استخدام غرفة الرسم (تابع)',meta)
-  +ol(13,SCP_DINA_RULES.length)
-  +'<div class="resp"><b>اللوكر:</b> المفتاح يبقى مع المستلم، والمستلم وحده مسؤول عن كل ما بداخل اللوكر، ويُسلَّم بنموذج استلام خزانة ومفتاح.</div>'
-  +'<div class="box">هذه الورقة قواعد لاستخدام غرفة الرسم داخل سبيس كو خلال المواعيد المحددة أعلاه. لا تمنح العميل أي حق في اتخاذ سبيس كو أو أي غرفة فيها مقرًا أو عنوانًا له، ولا يجوز استخدامها أو تقديمها لأي جهة لاستخراج سجل تجاري أو بطاقة ضريبية أو أي ترخيص.</div>'
-  +'<div class="ack"><span class="cb"></span>نقر بأننا قرأنا القواعد أعلاه ونلتزم بها. &nbsp; اسم المستخدم: '+scpV('',150)+' &nbsp; التاريخ: '+scpV('',90)+'</div>'
-  +scpSig('عن العميل: دينالليزا','عن إدارة سبيس كو')
-  +scpFoot('SC-DR-01 · قواعد غرفة الرسم (2 من 2)');
-}
-function printDinallizaRules(){scpPrint(scpDinaHtml(false));}
-function printAcademyBookingBlank(){scpPrint(scpAcademyHtml(null)+scpRulesHtml());}
+// Dinalliza's booking paper, blank (from Document Safe): looks like any client's booking paper.
+function printDinallizaBookingBlank(){scpPrint(scpAcademyHtml(null)+scpRulesHtml(true));}
+function printAcademyBookingBlank(){scpPrint(scpAcademyHtml(null)+scpRulesHtml(false));}
 
 
 // ============================================================
