@@ -2571,6 +2571,7 @@ function kvScheduleRetry() {
 }
 function kvRetryNow() {
   if (_kvRetryTimer) { clearTimeout(_kvRetryTimer); _kvRetryTimer = null; }
+  if (typeof _bootFailed !== 'undefined' && _bootFailed) { bootRecover(); return; }
   // sbSet saves the newest copy in memory (and merges other devices' changes first).
   kvUnsavedKeys().forEach(function (k) { if (k in _sbCache) sbSet(k, _sbCache[k]); });
 }
@@ -2589,11 +2590,61 @@ window.addEventListener('beforeunload', function (e) {
   e.preventDefault(); e.returnValue = 'Some changes are not saved to the cloud yet.'; return e.returnValue;
 });
 
+// ── Startup could not load the database ──
+var _bootFailed = false, _bootRecovering = false;
+function bootShowOffline() {
+  var bar = document.getElementById('boot-offline-bar');
+  if (!_bootFailed) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'boot-offline-bar';
+    bar.setAttribute('role', 'alert');
+    bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:10001;background:#c62828;color:#fff;padding:10px 14px;font-size:13px;font-weight:600;'
+      + 'display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;box-shadow:0 4px 18px rgba(0,0,0,.35);';
+    document.body.appendChild(bar);
+  }
+  bar.textContent = '';
+  var msg = document.createElement('span');
+  msg.textContent = '⚠ Could not load the latest data from the database. You are seeing the copy saved on this device, which may be old. '
+    + 'Changes stay on this device and are sent once the data loads.';
+  var btn = document.createElement('button');
+  btn.textContent = _bootRecovering ? 'Trying…' : 'Try again';
+  btn.disabled = _bootRecovering;
+  btn.style.cssText = 'background:#fff;color:#c62828;border:none;border-radius:6px;padding:5px 10px;font-weight:700;cursor:pointer;';
+  btn.onclick = function () { bootRecover(); };
+  bar.appendChild(msg); bar.appendChild(btn);
+}
+async function bootRecover() {
+  if (!_bootFailed || _bootRecovering) return;
+  _bootRecovering = true; bootShowOffline();
+  try {
+    var r = await fetch(SUPABASE_URL + '/rest/v1/spaceco_kv?select=key&limit=1', { headers: { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY } });
+    if (!r.ok) throw new Error('still offline: ' + r.status);
+    _bootFailed = false;
+    // send what was changed here while offline (lists merge with the database copy)
+    var pend = kvUnsavedKeys(), ok = true;
+    for (var i = 0; i < pend.length; i++) {
+      if (!(pend[i] in _sbCache)) continue;
+      var done = (typeof mgTracked === 'function' && mgTracked(pend[i])) ? await mgSaveMerged(pend[i]) : await kvSaveOne(pend[i], _sbCache[pend[i]]);
+      if (!done) ok = false;
+    }
+    if (!ok) { _bootRecovering = false; bootShowOffline(); return; }
+    _bootRecovering = false;
+    showToast('Connected. Loading the latest data…');
+    setTimeout(function () { location.reload(); }, 600);
+  } catch(e) {
+    _bootFailed = true; _bootRecovering = false; bootShowOffline();
+    showToast('Still cannot reach the database. Check the internet and try again.', true);
+  }
+}
+window.addEventListener('online', function () { if (_bootFailed) bootRecover(); });
+
 // Write one key: memory + this device first, then the database. True only when
 // the database confirmed it.
 async function kvSaveOne(key, val) {
   _sbCache[key] = val;
   try { localStorage.setItem('spaceco_' + key, JSON.stringify(val)); } catch(e){}
+  if (_bootFailed) { kvNoteResult(key, false); return false; }
   var ss = document.getElementById('sync-status');
   if (ss && !kvUnsavedKeys().length) { ss.style.background = '#f5a623'; ss.title = 'Saving…'; }
   var ok = false;
@@ -2671,6 +2722,9 @@ async function bootApp() {
 
   // Show loading overlay
   document.getElementById('boot-overlay').style.display = 'flex';
+  var _bootLoaded = {};
+  for (var bootTry = 0; bootTry < 3; bootTry++) {
+  if (bootTry) await new Promise(function(r){ setTimeout(r, 1500 * bootTry); });
   try {
     // Fetch every data row, a page at a time. The database sends at most 1000
     // rows per request, and the Activity Log keeps one row per action
@@ -2686,18 +2740,30 @@ async function bootApp() {
       var rows = await res.json();
       if (!Array.isArray(rows)) break;
       rows.forEach(function(row) {
-        try { _sbCache[row.key] = JSON.parse(row.value); if (typeof mgSetBase === 'function') mgSetBase(row.key, _sbCache[row.key]); } catch(e){}
+        try { _sbCache[row.key] = JSON.parse(row.value); _bootLoaded[row.key] = 1; if (typeof mgSetBase === 'function') mgSetBase(row.key, _sbCache[row.key]); } catch(e){}
       });
       if (rows.length < KV_PAGE) break;
     }
+    _bootFailed = false;
+    break;
   } catch(e) {
-    console.warn('Supabase boot fetch failed, using localStorage fallback', e);
-    // Fall through — loadData will use localStorage cache
+    console.warn('Supabase boot fetch failed (try ' + (bootTry + 1) + ' of 3)', e);
+    _bootFailed = true;
+  }
+  }
+  if (_bootFailed) {
+    // Could not load the database (Dec 23 2026: this used to be silent, and the next save
+    // could write this device's old or empty copy over the real data). Show the copy kept
+    // on this device, send nothing until the database loads, then merge and reload.
+    try {
+      MG_LISTS.concat(MG_MAPS).forEach(function(k){ if (_bootLoaded[k]) return; var v = loadData(k, undefined); if (v !== undefined) mgSetBase(k, v); });
+    } catch(e) {}
   }
   await loadProducts();
   await loadWaTemplates();
   document.getElementById('boot-overlay').style.display = 'none';
   _appReady = true;
+  if (_bootFailed) bootShowOffline();
   // Run the original app init
   initData();
   initExpenses();
@@ -2865,13 +2931,50 @@ function getActivePackage(profileId){
 }
 // Read-only lookup by name, used for check-in/checkout previews before a
 // profile is guaranteed to exist (findOrCreateProfile only runs at checkout).
-function spActivePackageForName(name,roomKey){
+function spActivePackageForName(name,roomKey,date){
   if(roomKey!=='sharedSpace')return null;
   var norm=normalizeStr(name);
   if(!norm)return null;
   var p=clientProfiles.find(function(x){return x.normalizedName===norm;});
   if(!p)return null;
-  return getActivePackage(p.id);
+  return ssPkgForDay(p.id,date||today());
+}
+// A package counts one day per calendar day (Dec 23 2026: two check-ins on the same
+// day used two days). These look at the Client Log for a package visit that day.
+function ssPkgInWindow(pkg,date){return !!pkg&&!!date&&date>=(pkg.purchaseDate||'')&&date<=(pkg.expiryDate||'');}
+function ssPkgDayHeld(profileId,date,exceptVisitId){
+  var pkg=sharedSpacePackages[profileId];if(!pkg||!ssPkgInWindow(pkg,date))return false;
+  return (clients||[]).some(function(c){return c.profileId===profileId&&c.usedPackage&&c.date===date&&c.id!==exceptVisitId;});
+}
+// The package that covers this profile on this day: an active one, or one whose day
+// today is already counted (so the last day can be used for a second check-in).
+function ssPkgForDay(profileId,date){
+  var pkg=getActivePackage(profileId);if(pkg)return pkg;
+  pkg=sharedSpacePackages[profileId];
+  if(pkg&&!pkg.terminated&&ssPkgDayHeld(profileId,date))return pkg;
+  return null;
+}
+// The package covers the holder's own seat only; anyone else in the group pays.
+function ssPkgOthersCost(s,tout){
+  var g=parseInt(s.guests,10)||1;if(g<=1)return 0;
+  return rvxPrimaryCost(Object.assign({},s,{guests:g-1}),tout);
+}
+// A deleted package visit gives its day back; restoring it takes the day again.
+function ssPkgVisitRemoved(visit){
+  if(!visit||!visit.usedPackage||!visit.profileId)return;
+  var pkg=sharedSpacePackages[visit.profileId];
+  if(!pkg||!ssPkgInWindow(pkg,visit.date)||ssPkgDayHeld(visit.profileId,visit.date,visit.id))return;
+  pkg.daysUsed=Math.max(0,(pkg.daysUsed||0)-1);
+  saveData('sharedSpacePackages',sharedSpacePackages);
+  try{renderSharedSpacePackages();}catch(e){}
+}
+function ssPkgVisitRestored(visit){
+  if(!visit||!visit.usedPackage||!visit.profileId)return;
+  var pkg=sharedSpacePackages[visit.profileId];
+  if(!pkg||!ssPkgInWindow(pkg,visit.date)||ssPkgDayHeld(visit.profileId,visit.date,visit.id))return;
+  pkg.daysUsed=(pkg.daysUsed||0)+1;
+  saveData('sharedSpacePackages',sharedSpacePackages);
+  try{renderSharedSpacePackages();}catch(e){}
 }
 
 function initData(){
@@ -3570,10 +3673,12 @@ function openCheckout(sessionId){
     +'<div><span style="color:var(--text3);">Cashier: </span><strong>'+s.cashier+'</strong></div>'
     +'</div>'
     +(function(){
-      var pkg=spActivePackageForName(s.name,s.roomKey);
+      var pkg=spActivePackageForName(s.name,s.roomKey,s.date);
       if(!pkg)return '';
-      var left=pkg.daysTotal!==null?(pkg.daysTotal-pkg.daysUsed-1)+' days left after this visit':'unlimited, expires '+formatDate(pkg.expiryDate);
-      return '<div style="margin-top:10px;padding:8px 12px;background:var(--green-bg);border-radius:var(--radius-sm);color:var(--green);font-size:12px;">☕ Active Shared Space package — this check-in is FREE ('+left+')</div>';
+      var held=pkg.profileId&&ssPkgDayHeld(pkg.profileId,s.date||today());
+      var left=pkg.daysTotal!==null?(pkg.daysTotal-pkg.daysUsed-(held?0:1))+' days left after this visit':'unlimited, expires '+formatDate(pkg.expiryDate);
+      var g=parseInt(s.guests,10)||1;
+      return '<div style="margin-top:10px;padding:8px 12px;background:var(--green-bg);border-radius:var(--radius-sm);color:var(--green);font-size:12px;">☕ Active Shared Space package — '+(g>1?'the holder\'s seat is FREE, the other '+(g-1)+' pay':'this check-in is FREE')+(held?' (today\'s package day is already counted)':'')+' ('+left+')</div>';
     })();
 
   // Populate cashier dropdown, default to whoever checked them in
@@ -4525,7 +4630,8 @@ function calcCheckoutTotal(){
   var isPerPerson=perPersonRooms.indexOf(s.roomKey)!==-1;
   var roomCost=rvxPrimaryCost(s,tout);
 
-  var pkg=spActivePackageForName(s.name,s.roomKey);
+  var pkg=spActivePackageForName(s.name,s.roomKey,s.date);
+  var pkgOthers=pkg?ssPkgOthersCost(s,tout):0;
 
   // Room-visit charges are never covered by a Shared Space package — the
   // package only covers the Shared Space seat itself — so this is added
@@ -4535,9 +4641,9 @@ function calcCheckoutTotal(){
   // s.tab is kept live-updated by updateSessionTab() on every add/remove
   var tab=s.tab||[];
   var drinksCost=tab.reduce(function(a,x){return a+x.total;},0);
-  var grand=(pkg?0:roomCost)+roomVisitsCost+drinksCost;
+  var grand=(pkg?pkgOthers:roomCost)+roomVisitsCost+drinksCost;
 
-  document.getElementById('co-room-cost').textContent=pkg?'0 LE (Package day)':roomCost+' LE';
+  document.getElementById('co-room-cost').textContent=pkg?(pkgOthers?pkgOthers+' LE (package covers 1 of '+(parseInt(s.guests,10)||1)+' people)':'0 LE (Package day)'):roomCost+' LE';
   var rvRow=document.getElementById('co-roomvisits-row');
   if(rvRow){
     rvRow.style.display=roomVisitsCost>0?'':'none';
@@ -4568,12 +4674,16 @@ function submitCheckout(){
   // instead of charging the hourly tier (see getActivePackage()).
   var usedPackage=false;
   if(s.roomKey==='sharedSpace'){
-    var pkg=getActivePackage(profile.id);
+    var pkg=ssPkgForDay(profile.id,s.date||today());
     if(pkg){
       usedPackage=true;
-      roomCost=0;
-      pkg.daysUsed=(pkg.daysUsed||0)+1;
-      saveData('sharedSpacePackages',sharedSpacePackages);
+      // the package covers the holder's seat; the rest of the group pays (Dec 23 2026)
+      roomCost=ssPkgOthersCost(s,tout);
+      // one day per calendar day: a second check-in the same day uses no extra day
+      if(!ssPkgDayHeld(profile.id,s.date||today())){
+        pkg.daysUsed=(pkg.daysUsed||0)+1;
+        saveData('sharedSpacePackages',sharedSpacePackages);
+      }
     }
   }
 
@@ -4616,7 +4726,7 @@ function submitCheckout(){
     timeIn:s.timeIn,timeOut:tout,hours:hrs.toFixed(1),
     cost:roomCost,cash:roomCash,instapay:roomIP,visa:roomVisa,cashier:checkoutCashier,
     discount:discount,
-    notes:s.notes,usedPackage:usedPackage,
+    notes:s.notes,usedPackage:usedPackage,drinksLinked:true,
     roomVisits:(s.roomVisits&&s.roomVisits.length)?JSON.parse(JSON.stringify(s.roomVisits)):undefined,
     roomVisitsCost:roomVisitsCost||undefined,
     rating:_coRating||0,feedback:(document.getElementById('co-feedback-comment')||{}).value||'',
@@ -4629,7 +4739,7 @@ function submitCheckout(){
 
   // Save drink orders if any
   if(tab.length){
-    drinkOrders.push({id:Date.now()+2,date:s.date,cashier:checkoutCashier,client:s.name,items:tab,total:drinksCost,payment:payment,lunaStock:lsTake(tab)});
+    drinkOrders.push({id:Date.now()+2,date:s.date,cashier:checkoutCashier,client:s.name,items:tab,total:drinksCost,payment:payment,lunaStock:lsTake(tab),visitId:visit.id});
     saveData('drinkOrders',drinkOrders);
   }
 
@@ -4934,6 +5044,15 @@ function deleteProfile(profileId){
   openModal('confirm-modal');
 }
 
+// The drinks orders that belong to a visit. Checkouts since Dec 23 2026 link their order
+// to the visit; older visits fall back to same name + same day (which mixed two visits
+// of the same name on one day, or a separate counter order, into one receipt).
+function visitDrinkOrders(visit){
+  if(!visit)return [];
+  var linked=drinkOrders.filter(function(o){return o.visitId!=null&&String(o.visitId)===String(visit.id);});
+  if(linked.length||visit.drinksLinked)return linked;
+  return drinkOrders.filter(function(o){return o.visitId==null&&!o.academyKey&&o.client===visit.name&&o.date===visit.date;});
+}
 function deleteVisit(visitId){
   document.getElementById('confirm-delete-btn').onclick=function(){
     var visit=clients.find(function(c){return c.id===visitId;});
@@ -4943,10 +5062,11 @@ function deleteVisit(visitId){
     clients=clients.filter(function(c){return c.id!==visitId;});
     saveData('clients',clients);
     saveData('recycleBin',recycleBin);
+    ssPkgVisitRemoved(visit);
     updateBinBadge();
     closeModal('confirm-modal');
     renderClients();
-    showToast('Visit moved to Recycle Bin');
+    showToast('Visit moved to Recycle Bin'+(visit&&visit.usedPackage?' (package day given back)':''));
   };
   openModal('confirm-modal');
 }
@@ -4957,7 +5077,7 @@ function deleteVisit(visitId){
 function printInvoice(visit){
   if(!visit)return;
   var pa=document.getElementById('print-area');
-  var vDrinks=drinkOrders.filter(function(o){return o.client===visit.name&&o.date===visit.date;});
+  var vDrinks=visitDrinkOrders(visit);
   var drinksTot=vDrinks.reduce(function(s,o){return s+o.total;},0);
   var grandTotal=visit.cost+drinksTot+lkInvoiceLockerTotal(visit);
 
@@ -5226,11 +5346,12 @@ function deleteDrinkOrder(id){
     drinkOrders=drinkOrders.filter(function(o){return o.id!==id;});
     saveData('drinkOrders',drinkOrders);
     saveData('recycleBin',recycleBin);
+    var back=adTabsForOrder(order,'owed');
     updateBinBadge();
     closeModal('confirm-modal');
     renderDrinkOrders();
     calcSettlement();
-    showToast('Moved to Recycle Bin');
+    showToast('Moved to Recycle Bin'+(back?' — '+back+' LE of academy drinks is owed again':''));
   };
   openModal('confirm-modal');
 }
@@ -5286,7 +5407,11 @@ function addShiftPayment(){
   var ip=parseInt(document.getElementById('sp-instapay2').value||0);
   var visa=parseInt(document.getElementById('sp-visa2').value||0);
   var other=parseInt(document.getElementById('sp-other').value||0);
-  shiftPayments.push({id:Date.now(),date:date,cashier:cashier,rooms:rooms,instapay:ip,visa:visa,other:other,total:rooms+ip+visa+other});
+  var total=rooms+ip+visa+other;
+  if(!(total>0)){showToast('Enter an amount first',true);return;}
+  // Counted in the totals like other payment lines (before Dec 23 2026 these lines
+  // showed in the table but were left out of every total, report and shift card).
+  shiftPayments.push({id:Date.now(),date:date,cashier:cashier,rooms:rooms,cash:rooms,instapay:ip,visa:visa,other:other,total:total,academyPayments:total,manualShift:true,note:'Manual shift entry'});
   saveData('shiftPayments',shiftPayments);
   ['sp-rooms','sp-instapay2','sp-visa2','sp-other'].forEach(function(id){document.getElementById(id).value='';});
   renderShifts();renderShiftCards();
@@ -5307,7 +5432,7 @@ function renderShifts(){
       +'<td><span class="badge badge-blue">'+s.cashier+'</span></td>'
       +'<td>'+(s.rooms||0)+' LE</td><td>'+(s.instapay||0)+' LE</td><td>'+(s.visa||0)+' LE</td><td>'+(s.other||0)+' LE</td>'
       +'<td class="money money-green">'+(s.total||0)+' LE</td>'
-      +'<td>'+(s.academyPayments?'<span class="badge badge-purple" title="Academy Package Payment">🎓 '+s.academyPayments+' LE</span>':'')+(s.note?'<span style="font-size:11px;color:var(--text3);">&nbsp;'+s.note+'</span>':'')+'</td>'
+      +'<td>'+(s.manualShift?'<span class="badge badge-blue" title="Added with Add Manual Shift Entry">✍️ Manual</span>':s.academyPayments?'<span class="badge badge-purple" title="Academy Package Payment">🎓 '+s.academyPayments+' LE</span>':'')+(s.note?'<span style="font-size:11px;color:var(--text3);">&nbsp;'+s.note+'</span>':'')+'</td>'
       +'<td style="white-space:nowrap;">'+(isAdmin?'<button class="btn btn-outline btn-sm" onclick="openEditShift('+s.id+')" style="margin-right:4px;" title="Edit this line">✏️</button>':'')+'<button class="btn btn-danger btn-sm" onclick="deleteShift('+s.id+')">Del</button></td></tr>';
   }).join('');
 }
@@ -10108,6 +10233,7 @@ function performRestore(item){
       if(!clients.find(function(c){return c.id===item.data.id;})){
         clients.push(item.data);
         saveData('clients',clients);
+        ssPkgVisitRestored(item.data);
       }
       break;
     case 'drink_order':
@@ -10115,6 +10241,7 @@ function performRestore(item){
         drinkOrders.push(item.data);
         if(item.data.lunaStock)lsMove(item.data.lunaStock,-1);
         saveData('drinkOrders',drinkOrders);
+        adTabsForOrder(item.data,'paid');
       }
       break;
     case 'shift':
@@ -10344,11 +10471,23 @@ function openEditSession(key, idx) {
   document.getElementById('ess-duration-label').textContent = daily ? 'Days' : 'Duration (hrs)';
   openModal('edit-session-modal');
 }
+// Changing Time In / Time Out updates the hours (Dec 23 2026: the old hours stayed,
+// so the academy's remaining hours were wrong). The hours box can still be changed by hand.
+function essAutoDuration(){
+  var tin=document.getElementById('ess-timein').value,tout=document.getElementById('ess-timeout').value;
+  if(!tin||!tout)return;
+  document.getElementById('ess-duration').value=calcHours(tin,tout).toFixed(2);
+}
 function saveEditSession() {
   var a = academies[_editingSessionKey];
   if(!a || _editingSessionIdx === null) return;
   var s = a.sessions[_editingSessionIdx];
   var daily = acIsDaily(a);
+  if(!daily){
+    var nin=document.getElementById('ess-timein').value,nout=document.getElementById('ess-timeout').value;
+    var durEl=document.getElementById('ess-duration');
+    if(nin&&nout&&(nin!==(s.timeIn||'')||nout!==(s.timeOut||''))&&parseFloat(durEl.value)===parseFloat(s.duration))durEl.value=calcHours(nin,nout).toFixed(2);
+  }
   s.date = document.getElementById('ess-date').value;
   s.instructor = document.getElementById('ess-instructor').value.trim();
   s.type = document.getElementById('ess-type').value.trim();
@@ -10540,7 +10679,7 @@ function printEditedReceipt() {
   var note = document.getElementById('erp-note').value || '';
   var nameOverride = document.getElementById('erp-name').value.trim();
   var totalOverride = parseFloat(document.getElementById('erp-total').value) || 0;
-  var vDrinks = drinkOrders.filter(function(o){ return o.client===visit.name && o.date===visit.date; });
+  var vDrinks = visitDrinkOrders(visit);
   var drinksTot = vDrinks.reduce(function(s,o){ return s+o.total; }, 0);
   var grandTotal = totalOverride || (visit.cost + drinksTot);
   var displayName = nameOverride || visit.name;
@@ -12838,7 +12977,7 @@ function renderWaSend(){
       +'<button class="btn btn-success btn-sm" onclick="waqSend(\''+it.id.replace(/'/g,"\\'")+'\')">📱 Send</button>'
       +'<button class="btn btn-outline btn-sm" onclick="waqSkip(\''+it.id.replace(/'/g,"\\'")+'\')">Skip</button></div>';
   }).join(''):'<div style="font-size:13px;color:var(--text3);padding:8px 0;">Nothing to send right now. Reminders show up here when they are due.</div>';
-  var sent=waqSent(),done=Object.keys(sent).map(function(k){return Object.assign({id:k},sent[k]);}).filter(function(x){return String(x.at).slice(0,10)===new Date().toISOString().slice(0,10)||new Date(x.at).toDateString()===new Date().toDateString();}).sort(function(a,b){return new Date(b.at)-new Date(a.at);});
+  var sent=waqSent(),done=Object.keys(sent).map(function(k){return Object.assign({id:k},sent[k]);}).filter(function(x){return new Date(x.at).toDateString()===new Date().toDateString();}).sort(function(a,b){return new Date(b.at)-new Date(a.at);});
   document.getElementById('wasend-done').innerHTML=done.length?'<div class="table-wrap"><table><thead><tr><th>Time</th><th>Who</th><th>What</th><th>Result</th><th>By</th></tr></thead><tbody>'
     +done.map(function(x){return '<tr><td>'+new Date(x.at).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'</td><td>'+rpEsc(x.name||'')+'</td><td>'+rpEsc(x.title||x.id)+'</td><td>'+(x.skipped?'<span class="badge badge-amber">Skipped</span>':'<span class="badge badge-green">Opened in WhatsApp</span>')+'</td><td>'+rpEsc(x.by||'')+'</td></tr>';}).join('')+'</tbody></table></div>'
     :'<div style="font-size:13px;color:var(--text3);padding:8px 0;">Nothing sent yet today.</div>';
@@ -13470,7 +13609,7 @@ function vaultIncome(from,to){
   });
   loadData('shiftPayments',[]).forEach(function(x){
     if(!rpIn(x.date,from,to)||!((x.academyPayments||0)>0))return;
-    var note=x.note||'',cat=/^Locker /i.test(note)?'Lockers':(/Shared Space/i.test(note)?'Shared-space packages':(/package payment/i.test(note)?'Academy packages':'Academy & package payments'));
+    var note=x.note||'',cat=x.manualShift?'Manual shift entries':/^Locker /i.test(note)?'Lockers':(/Shared Space/i.test(note)?'Shared-space packages':(/package payment/i.test(note)?'Academy packages':'Academy & package payments'));
     out.push({date:x.date,desc:note||'Academy / package payment',category:cat,amount:x.academyPayments,method:vaultMethodOf(spView(x)),ref:'payment #'+x.id,source:'shift'});
   });
   return out.sort(function(a,b){return a.date<b.date?-1:a.date>b.date?1:0;});
@@ -13944,11 +14083,15 @@ function attCalc(st,ds,rec){
   if(rec.status==='absent'){c.state='absent';return c;}
   if(rec.status==='leave'){c.state='leave';return c;}
   var tin=attMin(rec.in),tout=rec.out?attMin(rec.out):null;
+  // a time earlier than check-in is after midnight (Dec 23 2026: leaving at 12:30 AM
+  // counted as minus hours and a huge early leave)
+  var aft=function(t){return t!==null&&t!==undefined&&tin!==null&&t<tin&&t+1440-tin<=18*60?t+1440:t;};
+  tout=tout===null?null:aft(tout);if(isToday&&now<tin&&end>1440)now+=1440;
   c.lateMin=Math.max(0,tin-start);c.late=c.lateMin>(+st.grace||0);
   if(tout!==null){c.earlyMin=Math.max(0,end-tout);c.overMin=Math.max(0,tout-end);}
   var limit=tout!==null?tout:(isToday?now:end);
   (rec.outings||[]).forEach(function(o){
-    var a=attMin(o.out),b=o.back?attMin(o.back):limit;
+    var a=aft(attMin(o.out)),b=o.back?aft(attMin(o.back)):limit;
     if(!o.back)c.openOuting=true;
     if(a!==null&&b!==null&&b>a)c.awayMin+=b-a;
   });
@@ -14599,7 +14742,7 @@ function rvxRenderCheckoutAreas(){
   if(!s){box.innerHTML='';return;}
   var tout=document.getElementById('co-timeout').value||nowTime();
   var b=rvxPrimaryBreakdown(s,tout);
-  var pkg=(typeof spActivePackageForName==='function')?spActivePackageForName(s.name,s.roomKey):null;
+  var pkg=(typeof spActivePackageForName==='function')?spActivePackageForName(s.name,s.roomKey,s.date):null;
   var visits=s.roomVisits||[];
   var row=function(l,r){return '<div style="display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--border);"><div>'+l+'</div><div style="white-space:nowrap;font-weight:600;">'+r+'</div></div>';};
   var sub='font-size:11px;color:var(--text3);';
@@ -14610,7 +14753,7 @@ function rvxRenderCheckoutAreas(){
   }else own+='<div style="'+sub+'">'+rvxDur(b.stayMin)+'</div>';
   var html='<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;"><div style="font-weight:600;">🏢 Areas used</div>'
     +'<button class="btn btn-outline btn-sm" type="button" onclick="rvxOpenAdd('+s.id+')">➕ Add room visit</button></div>'
-    +row(own,pkg&&s.roomKey==='sharedSpace'?'Package day':b.cost+' LE');
+    +row(own,pkg&&s.roomKey==='sharedSpace'?(b.guests>1?'Package day + '+ssPkgOthersCost(s,tout)+' LE':'Package day'):b.cost+' LE');
   visits.forEach(function(v){
     var end=v.timeOut||tout,m=rvxMinutes(v.timeIn,end);
     var cost=v.timeOut?(v.cost||0):rvxCostFor(v.roomKey,v.timeIn,end,v.guests);
@@ -14813,6 +14956,24 @@ AUDIT_LABELS.tab_add='Tab: item added';AUDIT_LABELS.tab_remove='Tab: item taken 
 function adEsc(x){return rpEsc(x);}
 function adTabs(){return loadData('academyTabs',[]);}
 function adSaveTabs(list){saveData('academyTabs',list);}
+// The academy drinks tab(s) a drinks order paid for. Deleting that order puts them back
+// to owed, restoring it marks them paid again (Dec 23 2026: a deleted payment left the
+// tab marked paid, so the money was never collected). Returns the amount moved.
+function adTabsForOrder(order,to){
+  if(!order||!(order.academyTabId||order.academyTabIds))return 0;
+  var ids=order.academyTabIds||[order.academyTabId],list=adTabs(),amt=0;
+  list.forEach(function(x){
+    if(ids.indexOf(x.id)===-1)return;
+    if(to==='owed'&&x.status==='paid'&&String(x.orderId)===String(order.id)){
+      x.status='owed';x.unpaidFrom={orderId:x.orderId,payment:x.payment,paidDate:x.paidDate,at:new Date().toISOString()};
+      delete x.payment;delete x.paidDate;delete x.paidAt;delete x.orderId;delete x.collectedBy;amt+=x.total||0;
+    }else if(to==='paid'&&x.status==='owed'){
+      x.status='paid';x.payment=order.payment;x.paidDate=order.date;x.paidAt=new Date().toISOString();x.orderId=order.id;delete x.unpaidFrom;amt+=x.total||0;
+    }
+  });
+  if(amt){adSaveTabs(list);try{auditLog('academy_drinks_'+(to==='owed'?'unpaid':'repaid'),(order.client||'')+': '+amt+' LE of drinks '+(to==='owed'?'owed again (payment deleted)':'paid again (payment restored)'),{orderId:order.id,amount:amt});}catch(e){}}
+  return amt;
+}
 function adOwed(key){return adTabs().filter(function(x){return x.academyKey===key&&x.status==='owed';});}
 function adOwedTotal(key){return adOwed(key).reduce(function(a,x){return a+(x.total||0);},0);}
 function adAcademyKeys(){return (academyOrder||[]).filter(function(k){return academies[k];});}
@@ -15354,20 +15515,28 @@ function mgSameIds(a,b){
   var kx=Object.keys(x),ky=Object.keys(y);if(kx.length!==ky.length)return false;
   for(var i=0;i<kx.length;i++)if(!y[kx[i]])return false;return true;
 }
+function mgLooksWiped(removed,remoteCount,base){
+  var known=base?Object.keys(base).length:0;
+  if(remoteCount===0&&removed>3)return true;
+  return removed>Math.max(20,known*0.5);
+}
 function mgMergeInto(key,local,remote){
   var base=_mgBase[key],added=0,removed=0;
   if(Array.isArray(local)&&Array.isArray(remote)){
     var m=mgMergeList(base,local,remote);
     if(m){
-      // safety: never let a merge remove a large part of this device's list
-      if(m.removed>Math.max(5,local.length*0.2)){console.warn('merge would remove',m.removed,'from',key,'— kept them');m=mgMergeList({},local,remote);}
+      // safety: if the database copy looks wiped (empty, or most of what this device knew is
+      // gone at once), keep this device's records. Before Dec 23 2026 this fired at 5+
+      // removals, so ordinary deletes on another device (6 checkouts, a "Delete selected")
+      // came back the next time this device saved.
+      if(m.removed&&mgLooksWiped(m.removed,remote.length,base)){console.warn('merge would remove',m.removed,'from',key,'— kept them');m=mgMergeList({},local,remote);}
       if(m.added||m.removed||m.updated){local.length=0;m.list.forEach(function(x){local.push(x);});}
       added=m.added;removed=m.removed+m.updated;
     }
   }else if(MG_MAPS.indexOf(key)!==-1){
     var mm=mgMergeMap(base,local,remote);
     if(mm&&(mm.added||mm.removed||mm.updated)){
-      if(mm.removed>Math.max(3,Object.keys(local).length*0.2))mm=mgMergeMap({},local,remote);
+      if(mm.removed&&mgLooksWiped(mm.removed,Object.keys(remote).length,base))mm=mgMergeMap({},local,remote);
       Object.keys(local).forEach(function(k){if(!(k in mm.map))delete local[k];});
       Object.keys(mm.map).forEach(function(k){local[k]=mm.map[k];});
       added=mm.added;removed=mm.removed+mm.updated;
@@ -15377,6 +15546,7 @@ function mgMergeInto(key,local,remote){
 }
 async function mgSaveMerged(key){
   var changed=0,ok=false,written=null;
+  if(_bootFailed){try{localStorage.setItem('spaceco_'+key,JSON.stringify(_sbCache[key]));}catch(e){}kvNoteResult(key,false);return false;}
   for(var attempt=0;attempt<5;attempt++){
     var remote=await mgReadRemote(key);
     var local=_sbCache[key];                        // the newest copy on this device
@@ -15423,7 +15593,7 @@ function mgAfterMerge(key){
 // uses the same safe merge, so nothing added on this device can be lost.
 function mgRefreshFromServer(key){
   var run=(_mgQueue[key]||Promise.resolve()).then(async function(){
-    if(!_appReady||_kvFailed[key])return;          // unsaved change here: the save retry merges first
+    if(!_appReady||_kvFailed[key]||_bootFailed)return;   // unsaved change here: the save retry merges first
     var remote=await mgReadRemote(key);
     var local=_sbCache[key];
     if(remote===null||local===undefined)return;
@@ -15921,6 +16091,7 @@ function aaPayments(){
   var named=dir.map(function(d){return {key:d.key,n:aaNorm(d.a.name)};}).filter(function(x){return x.n.length>=3;}).sort(function(x,y){return y.n.length-x.n.length;});
   (loadData('shiftPayments',[])||[]).forEach(function(x){
     var amt=aaN(x.academyPayments);if(amt<=0)return;
+    if(x.manualShift)return;                                     // manual shift entry (not academy)
     var note=x.note||'';
     if(/shared space/i.test(note))return;                       // Shared Space package (not academy)
     if(/^locker /i.test(note)&&!x.academyKey)return;             // locker rental
@@ -16177,10 +16348,10 @@ function mbCompute(ym,upto){
   });
   lines.forEach(function(x){
     var a=mbN(x.academyPayments),note=x.note||'';
-    if(/shared space/i.test(note))rev.shared+=a;else if(/^locker /i.test(note)&&!x.academyKey)rev.lockers+=a;else rev.academy+=a;
+    if(x.manualShift)rev.manual=(rev.manual||0)+a;else if(/shared space/i.test(note))rev.shared+=a;else if(/^locker /i.test(note)&&!x.academyKey)rev.lockers+=a;else rev.academy+=a;
     addDay(x.date,a);
   });
-  rev.other=rev.academy+rev.shared+rev.lockers;
+  rev.other=rev.academy+rev.shared+rev.lockers+(rev.manual||0);
   rev.total=rev.workspace+rev.drinks+rev.other;
   var rm=rpMetrics(from,to);R.rm=rm;
   rev.methods=rm.methods;
@@ -16255,7 +16426,7 @@ function mbCompute(ym,upto){
   var issues=[];try{issues=(typeof dhIssues==='function'?dhIssues():[]).filter(function(i){return inM(i.date);});}catch(e){}
   R.ops={opDays:opDays,closedDays:Math.max(0,R.elapsed-opDays),avgPerDay:opDays?visits.length/opDays:null,
     maint:exps.filter(function(e){return e.category==='Maintenance';}),
-    voided:(loadData('recycleBin',[])||[]).filter(function(x){return x.type==='cancelled_checkin'&&x.deletedAt&&inM(x.deletedAt.slice(0,10));}).length,
+    voided:(loadData('recycleBin',[])||[]).filter(function(x){return x.type==='cancelled_checkin'&&x.deletedAt&&inM(obDay(x.deletedAt));}).length,
     dataIssues:issues.length};
   // ── customer experience (checkout ratings) ──
   var rated=visits.filter(function(c){return mbN(c.rating)>0;});
@@ -16263,7 +16434,7 @@ function mbCompute(ym,upto){
     comments:visits.filter(function(c){return c.feedback&&String(c.feedback).trim();}).map(function(c){return {date:c.date,name:c.name,rating:c.rating,text:c.feedback};})};
   // ── marketing ──
   var online=resv.filter(function(r){return r.source==='online';});
-  var preq=(loadData('packageRequests',[])||[]).filter(function(p){return p.createdAt&&inM(String(p.createdAt).slice(0,10));});
+  var preq=(loadData('packageRequests',[])||[]).filter(function(p){return p.createdAt&&inM(obDay(p.createdAt)||String(p.createdAt).slice(0,10));});
   R.mkt={newC:newC,mktExp:ex.byCat.Marketing||0,online:online.length,onlineHonored:online.filter(function(r){return r.status==='checked_in'||r.status==='arrived';}).length,pkgReq:preq.length};
   R.notes=mbNotes(ym);R.upto=upto||null;
   _mbCache[ck]=R;
@@ -16850,7 +17021,7 @@ openAdminLogin=function(){
 // and reports; fix those with payment reversal) - only date, cashier and note change.
 // Every edit keeps the old values on the line and is written to the Activity Log.
 // ============================================================
-function esIsLocked(sh){return !!(sh.academyPayments||sh.academyKey||/^(Locker|Shared Space)/i.test(String(sh.note||''))||/Shared Space/i.test(String(sh.note||'')));}
+function esIsLocked(sh){if(sh&&sh.manualShift)return false;return !!(sh.academyPayments||sh.academyKey||/^(Locker|Shared Space)/i.test(String(sh.note||''))||/Shared Space/i.test(String(sh.note||'')));}
 function openEditShift(id){
   if(!isAdmin){showToast('Only the admin can edit payment lines',true);return;}
   var sh=(shiftPayments||[]).find(function(x){return x.id===id;});
@@ -16890,6 +17061,7 @@ function openEditShift(id){
       var a=[val('es-rooms'),val('es-ip'),val('es-visa'),val('es-other')];
       if(a.some(function(x){return !isFinite(x)||x<0||Math.floor(x)!==x;})){err('Amounts must be whole numbers, 0 or more.');return;}
       nv.rooms=a[0];nv.instapay=a[1];nv.visa=a[2];nv.other=a[3];nv.total=a[0]+a[1]+a[2]+a[3];
+      if(sh.manualShift){nv.cash=a[0];nv.academyPayments=nv.total;}
       if(!nv.total){err('The total is 0. To remove a line, use Del instead.');return;}
     }
     var before={};var changes=[];
@@ -18709,7 +18881,7 @@ function lyLastActive(c,exceptVisitId){
   var lv;
   if(exceptVisitId){var k=ly10(c.phone);lv='';(clients||[]).forEach(function(v){if(v.id!==exceptVisitId&&!v.isTrial&&v.date&&ly10(v.phone)===k&&v.date>lv)lv=v.date;});}
   else lv=lyLastVisitOf(c.phone);
-  var a=[c.lastStampDate||'',lv,String(c.createdAt||'').slice(0,10)].sort();return a[a.length-1];
+  var a=[c.lastStampDate||'',lv,obDay(c.createdAt)||String(c.createdAt||'').slice(0,10)].sort();return a[a.length-1];
 }
 // Stamps expire 6 months after the customer's last visit.
 function lyIsExpired(c,day,exceptVisitId){var la=lyLastActive(c,exceptVisitId);return (c.stamps||0)>0&&!!la&&lyDays(la,day||today())>LY_EXPIRE_DAYS;}
@@ -18790,6 +18962,9 @@ function lyApplyCheckoutReward(choice){
   var s=loadData('activeSessions',[]).find(function(x){return x.id===_checkoutSessionId;});if(!s)return;
   var c=lyFindByPhone(lyCards(),s.phone);if(!c||!lyReady(c)){showToast('No reward ready on this card',true);return;}
   var val=lyRewardValue(s,choice);
+  // Dec 23 2026: the reward was used up even when there was nothing to take it off
+  if(choice==='shared_day'&&typeof spActivePackageForName==='function'&&spActivePackageForName(s.name,s.roomKey,s.date)&&!((parseInt(s.guests,10)||1)>1)){showToast('Their Shared Space package already covers today, so the reward stays on the card for another visit',true);return;}
+  if(!(val>0)){showToast('There is nothing to take off for this visit, so the reward stays on the card',true);return;}
   if(!confirm('Use '+c.name+'\'s free reward now?\n\n'+LY_CHOICES[choice]+' = '+val+' LE off.\nThe card goes back to 0/'+LY_FULL+' when you check out.'))return;
   var d=document.getElementById('co-discount');d.value=(parseFloat(d.value)||0)+val;
   _lyPending={cardId:c.id,choice:choice,value:val,sessionId:s.id};
@@ -18914,7 +19089,7 @@ function lyCardPanel(c){
     +'</div>'
     +(stampedToday?'<div style="font-size:12px;color:var(--text3);margin-top:6px;">Today’s stamp is already on the card.</div>':'')
     +'<div class="ly-chips" style="margin-top:14px;">'+chip('Visits: '+vs.length)+(last?chip('Last visit '+formatDate(last.date)):'')+chip('Rewards used: '+(c.rewardsUsed||0))
-    +chip('Since '+formatDate(String(c.createdAt||'').slice(0,10)))+chip(c.source==='signup'?'Signed up by QR':'Made at the desk')+(c.consent?chip('Accepts offers'):'')+'</div>'
+    +chip('Since '+formatDate(obDay(c.createdAt)||String(c.createdAt||'').slice(0,10)))+chip(c.source==='signup'?'Signed up by QR':'Made at the desk')+(c.consent?chip('Accepts offers'):'')+'</div>'
     +'<div class="table-wrap" style="margin-top:14px;"><table><thead><tr><th>When</th><th>What</th><th>By</th></tr></thead><tbody>'+(hist||'<tr class="empty-row"><td colspan="3">Nothing yet</td></tr>')+'</tbody></table></div>'
     +'</div>';
 }
@@ -19622,8 +19797,8 @@ showPage=function(id,btn){
     </div>
     <div class="form-row" style="grid-template-columns:1fr 1fr 1fr;">
       <div class="form-group"><label>Type</label><input type="text" id="ess-type" placeholder="e.g. Theory"></div>
-      <div class="form-group" id="ess-timein-group"><label>Time In</label><input type="time" id="ess-timein"></div>
-      <div class="form-group" id="ess-timeout-group"><label>Time Out</label><input type="time" id="ess-timeout"></div>
+      <div class="form-group" id="ess-timein-group"><label>Time In</label><input type="time" id="ess-timein" oninput="essAutoDuration()"></div>
+      <div class="form-group" id="ess-timeout-group"><label>Time Out</label><input type="time" id="ess-timeout" oninput="essAutoDuration()"></div>
     </div>
     <div class="form-row" style="grid-template-columns:1fr 1fr;">
       <div class="form-group"><label id="ess-duration-label">Duration (hrs)</label><input type="number" step="0.25" id="ess-duration" placeholder="1.5"></div>
