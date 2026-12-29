@@ -12953,31 +12953,57 @@ function printAcademyBookingBlank(){scpPrint(scpAcademyHtml(null)+scpRulesHtml(f
 // Sized well inside A4 so it stays one sheet when a phone or printer adds its own margins.
 var SCP_COVER_LOGO='data:image/png;base64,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';
 var SCP_COVERS={
-  academies:{ar:'أرشيف باقات الأكاديميات',en:'Academies Packages Archive',subAr:'الأوراق المكتوبة قبل نظام الحجز',subEn:'Paper records from before the booking system',foot:'SpaceCo Workspace · Archive'},
-  official:{ar:'المستندات الرسمية',en:'Official Documents',subAr:'الإيجار، البطاقة الضريبية، السجل التجاري',subEn:'Lease, Tax Card, Commercial Register',foot:'SpaceCo Workspace · Official papers'},
-  shifts:{ar:'أرشيف تقفيل الشيفتات',en:'Shift Closing Archive',subAr:'تقفيل الشيفتات اليدوي قبل نظام الحجز',subEn:'Handwritten shift closings from before the booking system',foot:'SpaceCo Workspace · Archive'},
-  monthly:{ar:'تقفيل الشهر',en:'Monthly Closing',dateLine:true,foot:'SpaceCo Workspace · Monthly closing'},
-  clients:{ar:'أرشيف بيانات العملاء',en:'Client Records Archive',subAr:'بيانات العملاء الورقية قبل نظام الحجز',subEn:'Paper client details from before the booking system',foot:'SpaceCo Workspace · Archive'}
+  academies:{ar:'أرشيف باقات الأكاديميات',en:'Academies Packages Archive',tagAr:'أرشيف',tagEn:'Archive',code:'SC-AR-01',subAr:'الأوراق المكتوبة قبل نظام الحجز',subEn:'Paper records from before the booking system',fields:'range'},
+  official:{ar:'المستندات الرسمية',en:'Official Documents',tagAr:'مستندات',tagEn:'Documents',code:'SC-OF-01',subAr:'الإيجار، البطاقة الضريبية، السجل التجاري',subEn:'Lease, Tax Card, Commercial Register',fields:'folder'},
+  shifts:{ar:'أرشيف تقفيل الشيفتات',en:'Shift Closing Archive',tagAr:'أرشيف',tagEn:'Archive',code:'SC-AR-02',subAr:'تقفيل الشيفتات اليدوي قبل نظام الحجز',subEn:'Handwritten shift closings from before the booking system',fields:'range'},
+  monthly:{ar:'تقفيل الشهر',en:'Monthly Closing',tagAr:'تقفيل',tagEn:'Closing',code:'SC-MC-01',subAr:'',subEn:'',fields:'month'},
+  clients:{ar:'أرشيف بيانات العملاء',en:'Client Records Archive',tagAr:'أرشيف',tagEn:'Archive',code:'SC-AR-03',subAr:'بيانات العملاء الورقية قبل نظام الحجز',subEn:'Paper client details from before the booking system',fields:'range'}
+};
+var SCP_COVER_FIELDS={
+  range:[['من','From'],['إلى','To']],
+  month:[['الشهر','Month'],['السنة','Year']],
+  folder:[['رقم الملف','Folder no.'],['آخر تحديث','Last updated']]
 };
 function scpCoverHtml(c){
+  var I='#6366f1',N='#0f172a';
+  var corner=function(pos){return '<span class="cv-k cv-k-'+pos+'"></span>';};
+  var flds=(SCP_COVER_FIELDS[c.fields]||[]).map(function(f){
+    return '<div class="cv-fd"><div class="cv-fl">'+f[0]+' <small dir="ltr">'+f[1]+'</small></div><div class="cv-bx"></div></div>';}).join('');
   return '<style>'
-   +'.scp .cv{position:relative;height:215mm;border:1.2px solid #cbd5e1;border-radius:6mm;text-align:center;padding:0 12mm;}'
-   +'.scp .cv img{display:block;width:100mm;height:auto;margin:48mm auto 0;}'
-   +'.scp .cv .cv-r{width:22mm;height:1.4mm;background:#6366f1;border-radius:1mm;margin:14mm auto 11mm;}'
-   +'.scp .cv .cv-t{font-family:"Cairo",sans-serif;font-weight:700;font-size:30pt;line-height:1.35;color:#0f172a;margin:0;direction:rtl;}'
-   +'.scp .cv .cv-e{font-family:"Sora",sans-serif;font-weight:600;font-size:18pt;color:#334155;margin:4mm 0 0;line-height:1.3;direction:ltr;}'
-   +'.scp .cv .cv-s{margin-top:8mm;color:#64748b;font-size:11pt;line-height:1.6;}'
-   +'.scp .cv .cv-s .e{direction:ltr;font-family:"Sora",sans-serif;font-size:10pt;}'
-   +'.scp .cv .cv-d{margin:14mm auto 0;width:110mm;display:flex;justify-content:space-between;gap:8mm;font-family:"Cairo",sans-serif;font-size:14pt;color:#334155;direction:rtl;}'
-   +'.scp .cv .cv-d>div{flex:1;text-align:right;}'
-   +'.scp .cv .cv-d .ln{display:block;border-bottom:1.5px solid #94a3b8;height:13mm;margin-top:1mm;}'
-   +'.scp .cv .cv-d small{font-family:"Sora",sans-serif;font-size:8.5pt;color:#94a3b8;margin-right:2mm;}'
-   +'.scp .cv .cv-f{position:absolute;left:0;right:0;bottom:9mm;direction:ltr;font-family:"Sora",sans-serif;font-size:8pt;letter-spacing:1.6pt;color:#94a3b8;text-transform:uppercase;}'
-   +'</style><div class="cv"><img src="'+SCP_COVER_LOGO+'"><div class="cv-r"></div>'
+   +'.scp .cv,.scp .cv *{-webkit-print-color-adjust:exact;print-color-adjust:exact;}'
+   +'.scp .cv{position:relative;height:215mm;border:1.4px solid '+N+';border-radius:5mm;text-align:center;overflow:hidden;}'
+   +'.scp .cv-in{position:absolute;inset:3.2mm;border:0.6px solid #c7d2fe;border-radius:3.4mm;}'
+   +'.scp .cv-k{position:absolute;width:11mm;height:11mm;border-color:'+I+';border-style:solid;border-width:0;}'
+   +'.scp .cv-k-tl{top:7mm;left:7mm;border-top-width:1.6mm;border-left-width:1.6mm;}'
+   +'.scp .cv-k-tr{top:7mm;right:7mm;border-top-width:1.6mm;border-right-width:1.6mm;}'
+   +'.scp .cv-k-bl{bottom:21mm;left:7mm;border-bottom-width:1.6mm;border-left-width:1.6mm;}'
+   +'.scp .cv-k-br{bottom:21mm;right:7mm;border-bottom-width:1.6mm;border-right-width:1.6mm;}'
+   +'.scp .cv-top{position:absolute;top:10mm;left:22mm;right:22mm;display:flex;justify-content:space-between;align-items:center;direction:ltr;font-family:"Sora",sans-serif;font-size:7.5pt;letter-spacing:2.2pt;color:#64748b;text-transform:uppercase;}'
+   +'.scp .cv-top b{color:'+I+';font-weight:600;}'
+   +'.scp .cv-tag{display:inline-block;border:1px solid #c7d2fe;background:#eef2ff;color:#4338ca;border-radius:10mm;padding:0.8mm 3.2mm;letter-spacing:1.4pt;font-weight:600;}'
+   +'.scp .cv-tag .a{font-family:"Cairo",sans-serif;letter-spacing:0;margin-left:1.5mm;}'
+   +'.scp .cv img{display:block;width:92mm;height:auto;margin:40mm auto 0;}'
+   +'.scp .cv-r{width:26mm;height:1.3mm;background:'+I+';border-radius:1mm;margin:12mm auto 9mm;}'
+   +'.scp .cv-t{font-family:"Cairo",sans-serif;font-weight:700;font-size:31pt;line-height:1.3;color:'+N+';margin:0 14mm;direction:rtl;}'
+   +'.scp .cv-e{font-family:"Sora",sans-serif;font-weight:600;font-size:12.5pt;letter-spacing:3.6pt;text-transform:uppercase;color:'+I+';margin:3.5mm 14mm 0;line-height:1.4;direction:ltr;}'
+   +'.scp .cv-s{margin:7mm 24mm 0;color:#64748b;font-size:10.5pt;line-height:1.55;}'
+   +'.scp .cv-s .e{direction:ltr;font-family:"Sora",sans-serif;font-size:9pt;}'
+   +'.scp .cv-fs{position:absolute;left:24mm;right:24mm;bottom:33mm;display:flex;gap:8mm;direction:rtl;}'
+   +'.scp .cv-fd{flex:1;text-align:right;}'
+   +'.scp .cv-fl{font-family:"Cairo",sans-serif;font-weight:700;font-size:11pt;color:'+N+';margin-bottom:1.5mm;}'
+   +'.scp .cv-fl small{font-family:"Sora",sans-serif;font-weight:400;font-size:8pt;color:#94a3b8;letter-spacing:0.8pt;margin-right:1.5mm;text-transform:uppercase;}'
+   +'.scp .cv-bx{height:13mm;border:1px solid #94a3b8;border-radius:2.5mm;}'
+   +'.scp .cv-big{bottom:46mm;left:30mm;right:30mm;}.scp .cv-big .cv-bx{height:22mm;}.scp .cv-big .cv-fl{font-size:13pt;}'
+   +'.scp .cv-bt{position:absolute;left:0;right:0;bottom:0;height:13mm;background:#eef2ff;border-top:1px solid #c7d2fe;display:flex;justify-content:space-between;align-items:center;padding:0 12mm;direction:ltr;font-family:"Sora",sans-serif;font-size:7.5pt;letter-spacing:2pt;color:'+N+';text-transform:uppercase;}'
+   +'.scp .cv-bt b{font-weight:600;}'
+   +'.scp .cv-bt .c{color:#4338ca;font-weight:600;letter-spacing:1.4pt;}'
+   +'</style><div class="cv"><div class="cv-in"></div>'+corner('tl')+corner('tr')+corner('bl')+corner('br')
+   +'<div class="cv-top"><span><b>SpaceCo</b> Workspace</span><span class="cv-tag">'+scpEsc(c.tagEn||'')+'<span class="a">'+scpEsc(c.tagAr||'')+'</span></span></div>'
+   +'<img src="'+SCP_COVER_LOGO+'"><div class="cv-r"></div>'
    +'<div class="cv-t">'+scpEsc(c.ar)+'</div><div class="cv-e">'+scpEsc(c.en)+'</div>'
    +((c.subAr||c.subEn)?'<div class="cv-s"><div>'+scpEsc(c.subAr||'')+'</div><div class="e">'+scpEsc(c.subEn||'')+'</div></div>':'')
-   +(c.dateLine?'<div class="cv-d"><div>الشهر <small>Month</small><span class="ln"></span></div><div>السنة <small>Year</small><span class="ln"></span></div></div>':'')
-   +'<div class="cv-f">'+scpEsc(c.foot||'SpaceCo Workspace')+'</div></div>';
+   +(flds?'<div class="cv-fs'+(c.fields==='month'?' cv-big':'')+'">'+flds+'</div>':'')
+   +'<div class="cv-bt"><span><b>SpaceCo</b> Workspace</span><span class="c">'+scpEsc(c.code||'')+'</span></div></div>';
 }
 function printCoverPage(k){var c=SCP_COVERS[k];if(!c){showToast('Cover not found',true);return;}scpPrint(scpCoverHtml(c));}
 
