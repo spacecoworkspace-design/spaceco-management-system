@@ -1415,6 +1415,7 @@
       <button class="btn btn-outline" onclick="printCoverPage('academies')">🎓 أرشيف باقات الأكاديميات</button>
       <button class="btn btn-outline" onclick="printCoverPage('official')">🏛 المستندات الرسمية</button>
       <button class="btn btn-outline" onclick="printCoverPage('shifts')">🕒 أرشيف تقفيل الشيفتات</button>
+      <button class="btn btn-outline" onclick="printCoverPage('monthly')">📅 تقفيل الشهر</button>
       <button class="btn btn-outline" onclick="printCoverPage('clients')">👥 أرشيف بيانات العملاء</button>
     </div>
   </div>
@@ -12955,6 +12956,7 @@ var SCP_COVERS={
   academies:{ar:'أرشيف باقات الأكاديميات',en:'Academies Packages Archive',subAr:'الأوراق المكتوبة قبل نظام الحجز',subEn:'Paper records from before the booking system',foot:'SpaceCo Workspace · Archive'},
   official:{ar:'المستندات الرسمية',en:'Official Documents',subAr:'الإيجار، البطاقة الضريبية، السجل التجاري',subEn:'Lease, Tax Card, Commercial Register',foot:'SpaceCo Workspace · Official papers'},
   shifts:{ar:'أرشيف تقفيل الشيفتات',en:'Shift Closing Archive',subAr:'تقفيل الشيفتات اليدوي قبل نظام الحجز',subEn:'Handwritten shift closings from before the booking system',foot:'SpaceCo Workspace · Archive'},
+  monthly:{ar:'تقفيل الشهر',en:'Monthly Closing',dateLine:true,foot:'SpaceCo Workspace · Monthly closing'},
   clients:{ar:'أرشيف بيانات العملاء',en:'Client Records Archive',subAr:'بيانات العملاء الورقية قبل نظام الحجز',subEn:'Paper client details from before the booking system',foot:'SpaceCo Workspace · Archive'}
 };
 function scpCoverHtml(c){
@@ -12966,10 +12968,15 @@ function scpCoverHtml(c){
    +'.scp .cv .cv-e{font-family:"Sora",sans-serif;font-weight:600;font-size:18pt;color:#334155;margin:4mm 0 0;line-height:1.3;direction:ltr;}'
    +'.scp .cv .cv-s{margin-top:8mm;color:#64748b;font-size:11pt;line-height:1.6;}'
    +'.scp .cv .cv-s .e{direction:ltr;font-family:"Sora",sans-serif;font-size:10pt;}'
+   +'.scp .cv .cv-d{margin:14mm auto 0;width:110mm;display:flex;justify-content:space-between;gap:8mm;font-family:"Cairo",sans-serif;font-size:14pt;color:#334155;direction:rtl;}'
+   +'.scp .cv .cv-d>div{flex:1;text-align:right;}'
+   +'.scp .cv .cv-d .ln{display:block;border-bottom:1.5px solid #94a3b8;height:13mm;margin-top:1mm;}'
+   +'.scp .cv .cv-d small{font-family:"Sora",sans-serif;font-size:8.5pt;color:#94a3b8;margin-right:2mm;}'
    +'.scp .cv .cv-f{position:absolute;left:0;right:0;bottom:9mm;direction:ltr;font-family:"Sora",sans-serif;font-size:8pt;letter-spacing:1.6pt;color:#94a3b8;text-transform:uppercase;}'
    +'</style><div class="cv"><img src="'+SCP_COVER_LOGO+'"><div class="cv-r"></div>'
    +'<div class="cv-t">'+scpEsc(c.ar)+'</div><div class="cv-e">'+scpEsc(c.en)+'</div>'
    +((c.subAr||c.subEn)?'<div class="cv-s"><div>'+scpEsc(c.subAr||'')+'</div><div class="e">'+scpEsc(c.subEn||'')+'</div></div>':'')
+   +(c.dateLine?'<div class="cv-d"><div>الشهر <small>Month</small><span class="ln"></span></div><div>السنة <small>Year</small><span class="ln"></span></div></div>':'')
    +'<div class="cv-f">'+scpEsc(c.foot||'SpaceCo Workspace')+'</div></div>';
 }
 function printCoverPage(k){var c=SCP_COVERS[k];if(!c){showToast('Cover not found',true);return;}scpPrint(scpCoverHtml(c));}
